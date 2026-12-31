@@ -5,9 +5,11 @@ import { runCommand } from './shell.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const NO_3D = Boolean(process.env.KRAMPUS_NO_3D); // for test computers that cannot draw: then the app has to say so and work without
+
 export async function check({ page, files, browser }) {
   const wrong = [];
-  page.on('console-message', (e) => { if (e.level === 'error') wrong.push(e.message); });
+  page.on('console-message', (e) => { if (e.level === 'error' && !(NO_3D && /WebGL/.test(e.message))) wrong.push(e.message); });
   const see = async (code, what) => {
     for (let i = 0; i < 150; i++) {
       const out = await page.executeJavaScript(code, true).catch(() => null);
@@ -18,7 +20,7 @@ export async function check({ page, files, browser }) {
   };
   const steps = {
     'the office opens with its team': async () => `${await see('document.querySelectorAll(".person").length', 'The team')} people`,
-    'the office is drawn in 3D': () => see('(() => { const c = document.querySelector("#stage canvas"); const gl = c?.getContext("webgl2"); return gl && !gl.isContextLost() && `${c.width} by ${c.height}`; })()', 'The 3D view'),
+    [NO_3D ? 'without 3D the app says so' : 'the office is drawn in 3D']: () => NO_3D ? see('document.querySelector(".no3d")?.innerText', 'The note') : see('(() => { const c = document.querySelector("#stage canvas"); const gl = c?.getContext("webgl2"); return gl && !gl.isContextLost() && `${c.width} by ${c.height}`; })()', 'The 3D view'),
     'everyone can be drawn': async () => `${await page.executeJavaScript(`(async () => {
       const [{ Human }, { Robot }, { NAMES }] = await Promise.all(['human', 'robot', 'roles'].map((f) => import('./' + f + '.js')));
       const names = [...NAMES, ...Array.from({ length: 80 }, (_, i) => 'Bot ' + i)]; // looks are picked from the name

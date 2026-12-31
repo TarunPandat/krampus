@@ -15,6 +15,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      KRAMPUS_NO_3D: ${{ matrix.os == 'macos-15-intel' && '1' || '' }} # GitHub's Intel Macs have no working graphics
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

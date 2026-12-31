@@ -26,7 +26,17 @@ export function lightNow(choice) {
 export class World {
   constructor(stage, { describe, onPick, onVacant }) {
     Object.assign(this, { stage, describe, onPick, robots: new Map(), greens: new Set(), selected: null, follow: null, size: { w: 40, d: 28 } });
-    const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }));
+    let r;
+    try { r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); } catch {
+      // No usable graphics: everyone keeps walking and working, only the picture is missing.
+      const nothing = () => {};
+      r = { blind: true, domElement: document.createElement('canvas'), shadowMap: {}, setPixelRatio: nothing, getPixelRatio: () => 1, setSize: nothing, render: nothing };
+      const note = document.createElement('p');
+      note.className = 'no3d';
+      note.textContent = 'This computer cannot draw the 3D office. Your team, chat and tasks work without it. A newer graphics driver often helps.';
+      stage.append(note);
+    }
+    this.renderer = r;
     r.setPixelRatio(Math.min(devicePixelRatio, 2));
     r.shadowMap.enabled = true;
     r.toneMapping = THREE.NeutralToneMapping;
@@ -34,11 +44,11 @@ export class World {
     stage.append(r.domElement);
     this.tags = document.createElement('div');
     this.tags.className = 'tags';
+    this.tags.hidden = Boolean(r.blind);
     stage.append(this.tags);
 
     const scene = (this.scene = new THREE.Scene());
-    const pmrem = new THREE.PMREMGenerator(r);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    if (!r.blind) scene.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture;
     this.fill = new THREE.HemisphereLight('#ffffff', '#cdbfa8', 1);
     this.sun = new THREE.DirectionalLight('#ffffff', 3);
     this.sun.castShadow = true;

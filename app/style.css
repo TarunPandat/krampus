@@ -37,6 +37,7 @@ h3 { font-size: 18px; }
 /* ---------- office ---------- */
 #stage { position: relative; overflow: hidden; }
 #stage canvas { position: absolute; inset: 0; display: block; touch-action: none; }
+#stage .no3d { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; max-width: 44ch; margin: auto; padding: 24px; text-align: center; pointer-events: none; }
 #strip { position: absolute; inset: 0 0 auto; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; -webkit-app-region: drag; }
 .mac #strip { padding-left: 86px; }
 #strip :is(button, select) { -webkit-app-region: no-drag; }
