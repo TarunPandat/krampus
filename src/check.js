@@ -49,8 +49,15 @@ export async function check({ page, files, browser }) {
     'nothing went wrong in the window': () => { if (wrong.length) throw new Error(wrong.join('\n')); },
   };
   let bad = 0;
+  const github = process.env.GITHUB_ACTIONS; // there, failures also go on the summary page, which everyone can read
   for (const [name, step] of Object.entries(steps)) {
-    try { const said = await step(); console.log(`ok      ${name}${said ? `: ${said}` : ''}`); } catch (err) { bad++; console.log(`FAILED  ${name}: ${err.message}`); }
+    const start = Date.now();
+    const took = () => `${((Date.now() - start) / 1000).toFixed(1)} s`;
+    try { const said = await step(); console.log(`ok      ${name}${said ? `: ${said}` : ''} (${took()})`); } catch (err) {
+      bad++;
+      console.log(`FAILED  ${name}: ${err.message} (${took()})`);
+      if (github) console.log(`::error title=${process.platform}: ${name}::${`${err.message} (${took()})`.replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`);
+    }
   }
   console.log(`${process.platform} ${process.arch}: ${bad ? `${bad} failed` : 'all good'}`);
   app.exit(bad ? 1 : 0);
