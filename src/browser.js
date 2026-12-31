@@ -112,10 +112,12 @@ export class Browser {
     if (!this.at(who)) throw new Error('No page is open yet. Use open_page first.');
     const page = this.window(who).webContents;
     // A hidden page is drawn only once someone asks for its picture (so no stayHidden here), and until then the answer is an error.
-    for (let tries = 1; ; tries++) {
-      const shot = await page.capturePage().catch((err) => { if (tries === 20) throw err; });
+    // Without a graphics card the office keeps the processor busy, and the first drawing can take some seconds.
+    for (const end = Date.now() + 20_000; ;) {
+      const late = Date.now() > end;
+      const shot = await page.capturePage().catch((err) => { if (late) throw err; });
       if (shot && !shot.isEmpty()) return { media: 'image/jpeg', data: shot.resize({ width: 1200 }).toJPEG(80).toString('base64') };
-      if (tries === 20) throw new Error('The page could not be drawn.');
+      if (late) throw new Error('The page could not be drawn.');
       page.invalidate();
       await new Promise((r) => setTimeout(r, 250));
     }
