@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { promises as fs } from 'node:fs';
+import { run, checkBaseURL } from '../src/ai.js';
+import { plan, settle, work } from '../src/brain.js';
+import { Workspace } from '../src/workspace.js';
+import { hands } from '../src/hands.js';
+import { Gate, KINDS } from '../src/rules.js';
+
+const sse = (res, events, named) => {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  for (const e of events) res.write(`${named ? `event: ${e.type}\n` : ''}data: ${typeof e === 'string' ? e : JSON.stringify(e)}\n\n`);
+  res.end();
+};
+/** One Claude reply as the stream events the real API sends. */
+const claudeReply = (blocks, stop_reason) => [
+  { type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', model: 'x', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+  ...blocks.flatMap((b, index) => [
+    b.type === 'text'
+      ? { type: 'content_block_start', index, content_block: { type: 'text', text: '' } }
+      : { type: 'content_block_start', index, content_block: { ...b, input: {} } },
+    { type: 'content_block_delta', index, delta: b.type === 'text' ? { type: 'text_delta', text: b.text } : { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } },
+    { type: 'content_block_stop', index },
+  ]),
+  { type: 'message_delta', delta: { stop_reason, stop_sequence: null }, usage: { output_tokens: 1 } },
+  { type: 'message_stop' },
+];
+async function server(t, reply) {
+  const seen = [];
+  const s = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d)).on('end', () => { seen.push(JSON.parse(body)); reply(res, seen.length, seen.at(-1)); });
+  });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  t.after(() => s.close());
+  return { url: `http://127.0.0.1:${s.address().port}`, seen };
+}
+const tmp = async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'krampus-'));
+  t.after(() => fs.rm(dir, { recursive: true }));
+  return dir;
+};
+const team = [{ name: 'Mei', role: 'Designer', dept: 'Design', brief: '' }];
+const claude = { id: 'claude', name: 'Claude', key: 'test', model: 'claude-opus-5-6' };
+
+test('Claude: a worker writes a file, asks the boss, then reports', async (t) => {
+  const s = await server(t, (res, n) =>
+    sse(res, n === 1
+      ? claudeReply([
+          { type: 'tool_use', id: 't1', name: 'write_file', input: { path: 'site/index.html', content: '<h1>Hi</h1>' } },
+          { type: 'tool_use', id: 't2', name: 'ask_boss', input: { question: 'Blue or green?' } },
+        ], 'tool_use')
+      : claudeReply([{ type: 'text', text: 'Done.' }], 'end_turn'), true));
+  process.env.ANTHROPIC_BASE_URL = s.url;
+  t.after(() => delete process.env.ANTHROPIC_BASE_URL);
+  const files = new Workspace(await tmp(t));
+  const steps = [];
+  const out = await work([claude], {
+    me: team[0], team, boss: 'Boss', task: { title: 'Page', brief: 'Make it' }, inputs: [], tools: hands({ me: team[0], files, gate: new Gate(() => assert.fail('asked')), rules: () => KINDS }),
+    call: async (_name, i) => `${i.question} Green.`, onStep: (x) => steps.push(x),
+  });
+  assert.deepEqual(out, { result: 'Done.', via: 'Claude' });
+  assert.equal(await files.read('site/index.html'), '<h1>Hi</h1>');
+  assert.deepEqual(steps, ['Writing site/index.html', 'Asking a question before going on']);
+  assert.deepEqual(s.seen[1].messages.at(-1).content.map((c) => c.content), ['Saved site/index.html', 'Blue or green? Green.']);
+  assert.equal(s.seen[0].fallbacks, 'default');
+});
+
+test('planning falls back to the backup AI when Claude refuses the key', async (t) => {
+  const down = await server(t, (res) => { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"type":"error","error":{"type":"authentication_error","message":"no"}}'); });
+  const answer = { reply: 'Ok', hires: [], tasks: [{ title: 'Logo', brief: 'Draw', assignee: 'Mei', after: [] }] };
+  const up = await server(t, (res) => sse(res, [
+    { choices: [{ delta: { content: '```json\n' + JSON.stringify(answer) } }] },
+    { choices: [{ delta: { content: '\n```' }, finish_reason: 'stop' }] }, '[DONE]']));
+  process.env.ANTHROPIC_BASE_URL = down.url;
+  t.after(() => delete process.env.ANTHROPIC_BASE_URL);
+  const steps = [];
+  const out = await plan([claude, { id: 'qwen', name: 'Qwen', key: 'k', model: 'q', baseURL: up.url }], {
+    me: team[0], team, departments: ['Design'], boss: 'Boss', history: [], text: 'Logo please', now: '', onStep: (x) => steps.push(x),
+  });
+  assert.deepEqual(out, { result: answer, via: 'Qwen' });
+  assert.match(steps[0], /did not accept the sign-in or key.*Using Qwen/);
+});
+
+test('the team finds its own next work, and the chief settles everyday questions', async (t) => {
+  const next = { reply: 'On to the prices.', hires: [], tasks: [], done: true };
+  const s = await server(t, (res, n) => sse(res, claudeReply([{ type: 'text', text: JSON.stringify(n === 1 ? next : { boss: false, answer: 'Green.' }) }], 'end_turn'), true));
+  process.env.ANTHROPIC_BASE_URL = s.url;
+  t.after(() => delete process.env.ANTHROPIC_BASE_URL);
+  const io = { me: team[0], team, boss: 'Boss', now: '', onStep: () => {} };
+  assert.deepEqual((await plan([claude], { ...io, departments: ['Design'], history: [], goals: 'Open the tea shop', openings: 3 })).result, next);
+  assert.deepEqual((await settle([claude], { ...io, from: team[0], question: 'Blue or green?', about: 'Logo', brief: 'Draw a logo' })).result, { boss: false, answer: 'Green.' });
+  const [first, second] = s.seen.map((r) => JSON.stringify(r));
+  assert.match(first, /Open the tea shop/);
+  assert.match(first, /room for 3 more/);
+  assert.match(second, /Blue or green\?/);
+});
+
+test('OpenAI-style: tool calls split over chunks are joined, and bad ones are reported back', async (t) => {
+  const call = (index, id, name, args) => ({ choices: [{ delta: { tool_calls: [{ index, id, function: { name, arguments: args } }] } }] });
+  const s = await server(t, (res, n) => sse(res, n === 1
+    ? [call(0, 'a', 'echo', '{"te'), call(0, undefined, undefined, 'xt":"hi"}'), call(1, 'b', 'echo', '{"text":'), { choices: [{ delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]']
+    : [{ choices: [{ delta: { content: 'fine' }, finish_reason: 'stop' }] }, '[DONE]']));
+  const tools = [{ name: 'echo', description: '', schema: { type: 'object', required: ['text'] }, step: () => 'x', run: async (i) => i.text }];
+  const out = await run([{ id: 'openai', name: 'OpenAI', key: 'k', model: 'm', baseURL: s.url }], { system: '', messages: [], tools });
+  assert.equal(out.result, 'fine');
+  assert.deepEqual(s.seen[1].messages.slice(-2).map((m) => m.content), ['hi', 'Error: Missing or invalid: everything (not valid JSON)']);
+});
+
+test('stop is a stop: no backup is tried', async () => {
+  const abort = new AbortController();
+  abort.abort();
+  await assert.rejects(run([claude, { ...claude, name: 'Second' }], { system: '', messages: [{ role: 'user', content: 'x' }], signal: abort.signal, onStep: () => assert.fail('switched') }));
+});
+
+test('agents cannot leave the office folder, and keys only go to safe addresses', async (t) => {
+  const root = await tmp(t);
+  const outside = await tmp(t);
+  const files = new Workspace(root);
+  await fs.symlink(outside, path.join(root, 'link'), 'junction');
+  for (const bad of ['../x', '/etc/hosts', 'a/../../x', 'link/x', '.']) await assert.rejects(files.write(bad, 'x'), /outside/, bad);
+  assert.equal(await files.write('a/b.txt', 'x'), 'a/b.txt');
+  assert.deepEqual(await files.list(), ['a/b.txt']);
+  assert.throws(() => checkBaseURL('http://example.com/v1'));
+  assert.ok(checkBaseURL('http://localhost:11434/v1'));
+});

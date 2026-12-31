@@ -1,0 +1,141 @@
+<img src="app/icon.png" width="120" alt="Krampus icon: a horned boss in a suit, whose tongue is his tie">
+
+# Krampus
+
+A desktop app where AI agents work like people in an office, and you are the boss.
+
+Tell the office what you need, by voice or by typing. Your chief of staff splits the work between departments. Each agent walks to their desk and does their part, asks colleagues for advice, takes lunch breaks, and raises a hand only for something critical. Give the company a goal and it keeps going by itself, hiring new people when the work needs them. You can always see who is where, what they are doing and why.
+
+![The whole office](docs/office.png)
+
+## Install
+
+You need [Node.js](https://nodejs.org) 22 or newer and Git. It is written for macOS, Windows and Linux. `npm run check` opens the app once with a throwaway office and tells you if something does not work on your computer.
+
+```bash
+git clone https://github.com/TarunPandat/krampus.git
+cd krampus
+npm install
+npm start
+```
+
+The first install downloads about 1 GB of packages, mostly Electron and the speech engine. The app opens in demo mode with a full office, so you can look around before connecting an AI. In demo mode the answers are scripted and nothing is sent anywhere.
+
+## What you can do
+
+- **Talk to everyone.** Type or speak in the bar at the bottom: "Plan our product launch and write the emails". Work is divided up and lands on the board.
+- **Talk to one person.** Click anyone. Ask what they are working on, why, and who gave it to them. Tell them to bring you a coffee, go to HR, ask a colleague something or take a new task from their manager. They get up and do it.
+- **Let them run it.** Write down what the company should reach, under Company, How it runs. When the board is empty the team looks at the goals and gives itself the next work. HR and managers hire on their own. Everyday questions are settled inside the team. You set how many people and how many tasks a day are allowed, and you can switch it all off.
+- **Decide what is critical.** Paying, deleting for good, sending or publishing in your name, and changing the system come to you first. Say yes, say no, or ask why.
+- **Give them tools.** They have their own browser and folder, and can write code and run commands. If you allow it they also see your screen and use other apps. Every tool has a rule: ask when it is critical, ask every time, never ask, or not allowed. On Linux, using other apps needs `xdotool` and an X11 session.
+- **Connect services.** Mail, chat, calendars, files, issues and anything else that speaks [MCP](https://modelcontextprotocol.io), with rules for each service and each tool, for everyone, one department or one person.
+- **Teach them skills.** Add skills in the open [SKILL.md format](https://agentskills.io) from GitHub or a folder, or write your own.
+- **Build your company.** Hire project managers, HR, accountants, developers, designers, marketers, office boys, peons or any job you can describe. The Company screen lists everyone: search, move, change their AI, or let people go, one by one or many at once. Open, rename and close departments and choose who leads them. When there are no desks left, the building grows.
+- **Design the office.** Under Layout, drag and resize departments, cabins, meeting rooms, toilets, the cafeteria and your own office. Choose floors, walls and furniture, or start from a ready-made plan. The editor tells you if someone would lose their desk.
+- **Teach them.** Put policies, documents, spreadsheets, pictures, audio and video in the Library. Agents follow the policies in everything they do and look up the rest. A document can be for everyone, one department or one person.
+- **Watch the cost.** See tokens and estimated dollars by model and by person, and set a monthly limit. Change the model at the top of the window at any time.
+- **Make it yours.** People or robots, five colour themes, your own accent colour, text size, and daylight, evening or night in the office.
+
+![Talking to one person, who needs a yes before paying](docs/chat.png)
+
+![The departments of a company](docs/company.png)
+
+![The layout editor](docs/layout.png)
+
+The pictures were made with scripted answers instead of a real AI.
+
+## Connect an AI
+
+Open Settings, then AI. Claude is the main AI by default. Pick a second service as a backup, or give single colleagues their own.
+
+| Service | Sign in through the browser | API key |
+|---|---|---|
+| Claude | Yes, with a Claude Console account | Yes |
+| ChatGPT Plus or Pro | Yes, uses your plan | |
+| OpenAI | | Yes |
+| OpenRouter (Claude, OpenAI, Qwen, Gemini and more) | Yes | Yes |
+| Qwen | Through OpenRouter | Yes |
+| Gemini | Through OpenRouter | Yes |
+| Ollama, on your own computer | Not needed | Not needed |
+| Anything that speaks the OpenAI chat format | | Yes |
+
+Anthropic does not allow other apps to use a Claude.ai Pro or Max plan, so Krampus does not offer it. Max and Team plans include monthly Console credits, which you can claim on claude.ai under Settings, Billing. The sign-in button opens your browser at the Claude Console. The first time, it also fetches Anthropic's small open-source sign-in program and checks that it is the published one. You can also set things up in a terminal before starting the app:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+Claude Opus 5.6 is the default model. It needs an account with 30-day data retention. If it declines a request for safety reasons, Anthropic's own fallback model answers instead.
+
+ChatGPT sign-in needs a personal Plus or Pro plan. With other plans OpenAI may answer `invalid_grant`.
+
+Every service except Ollama bills you for what your agents use. Agents talk to each other, so one request from you can become several, and a company with goals works while you do something else. Set a monthly limit under Settings, Usage.
+
+## Connect services
+
+Open Settings, then Connections. You sign in on the service's own page, and Krampus keeps the sign-in encrypted.
+
+| Service | What it needs |
+|---|---|
+| Notion, Linear, Jira and Confluence | Only your sign-in |
+| Gmail, Google Calendar, Chat and Drive | A free OAuth client of your own in Google Cloud. The form shows what to enter |
+| Slack | A Slack app of your own |
+| Outlook, Teams and Microsoft 365 | Your sign-in, through the open-source [ms-365-mcp-server](https://github.com/softeria/ms-365-mcp-server). A company may have to approve it |
+| GitHub | An access token |
+| Anything else | The address of an MCP server, or the command that starts one |
+
+Only connect servers you trust. A program you add runs on your computer with your rights.
+
+## Voice
+
+Press the microphone and speak. Speech is turned into text on your computer by Whisper. The model, about 80 MB, is downloaded from Hugging Face the first time and then kept. Replies can be read aloud with the voices built into your system.
+
+## Your data
+
+- The office, chats, library and usage are saved in the app's own data folder on your computer.
+- Keys and sign-ins are encrypted with your system's key store.
+- What your agents need for a request, including parts of library documents, goes to the AI service you chose and nowhere else. There is no Krampus server and no tracking.
+- With their file tools, agents reach only the `Krampus` folder in your home folder and the folders you share under Settings, Tools. Files that usually hold passwords or keys stay closed. Earlier versions of your files are kept when an agent changes them.
+- Commands are programs on your computer and are not locked into those folders. Plain ones, such as tests and builds, run without asking. The rest is looked at first, and comes to you when it is critical or unclear. That second look is done by an AI and can be wrong, so choose "Ask me every time" or "Not allowed" on a computer that holds something precious.
+- They have a browser of their own. They never fill in passwords or card numbers. You sign in there yourself if they should use a website.
+
+## Installers
+
+`npm run dist` builds an installer for the system you are on, in `dist`. Pushing a tag such as `v0.1.0` builds all three on GitHub and puts them on the Releases page.
+
+The release first opens each packed app once and stops if something is broken.
+
+The installers are not signed with a paid certificate, so the first start shows a warning, and after an update macOS may ask once more to let Krampus use its saved keys. On macOS, open System Settings, Privacy & Security, and choose Open Anyway. On Windows, choose More info, then Run anyway.
+
+## For developers
+
+No build step: the window loads plain ES modules.
+
+| Where | What |
+|---|---|
+| `src/main.js` | Window, saved data, the calls the page may make |
+| `src/ai.js`, `src/brain.js` | Talking to AI services, and what each agent knows and can do |
+| `src/library.js`, `src/usage.js`, `src/signin.js` | Documents, cost and limits, browser sign-ins |
+| `src/rules.js` | What is critical, and who has to say yes |
+| `src/hands.js`, `src/workspace.js`, `src/shell.js`, `src/browser.js`, `src/screen.js` | Files, commands, the agents' browser, your screen |
+| `src/mcp.js`, `src/skills.js` | Connected services and skills |
+| `app/plan.js`, `app/planner.js` | Floor plans, and the editor for them |
+| `app/sim.js` | What everyone does all day: walking, breaks, errands |
+| `app/world.js`, `app/furniture.js`, `app/human.js`, `app/robot.js` | The 3D office |
+| `app/app.js` | Panels, chat, tasks, and how the team runs itself |
+| `app/company.js`, `app/settings.js`, `app/tools.js` | The Company and Settings screens |
+
+```bash
+npm test
+npm run check
+```
+
+Both run on macOS, Windows and Linux for every change on GitHub.
+
+## The name
+
+Krampus is the horned companion of Saint Nicholas in Alpine winter tales. This project has nothing to do with the Roblox tools that use the same name. Get it only from this repository.
+
+## Licence
+
+MIT. The Barlow typeface is under the SIL Open Font License, included in `app/fonts`.

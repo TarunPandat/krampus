@@ -1,0 +1,508 @@
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, session, shell, systemPreferences } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { PROVIDERS, checkBaseURL, explain, listModels, Stopped } from './ai.js';
+import * as brain from './brain.js';
+import { Browser } from './browser.js';
+import * as demo from './demo.js';
+import { equipment, hands } from './hands.js';
+import { Library } from './library.js';
+import { BACK, Connections, PRESETS, concerns, words } from './mcp.js';
+import { Gate, KINDS, RULES } from './rules.js';
+import * as screen from './screen.js';
+import { shellPath } from './shell.js';
+import { Renewing, chatGPT, claudeConsole, openRouter } from './signin.js';
+import { Skills } from './skills.js';
+import { Usage } from './usage.js';
+import { Workspace, inside } from './workspace.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ORIGIN = 'app://krampus';
+const ICON = path.join(ROOT, 'app', 'icon.png');
+const CHECKING = process.argv.includes('--check'); // see check.js
+if (CHECKING) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'krampus-check-'));
+  app.setPath('userData', path.join(dir, 'data'));
+  Object.assign(process.env, { KRAMPUS_FOLDER: path.join(dir, 'files'), ANTHROPIC_CONFIG_DIR: path.join(dir, 'none') });
+  for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY']) delete process.env[k]; // stays in demo mode, so it costs nothing
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader'); // test computers have no graphics card
+  app.commandLine.appendSwitch('use-mock-keychain'); // or macOS asks for your password
+  setTimeout(() => { console.log('FAILED  it took more than two minutes'); app.exit(1); }, 120_000);
+}
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+if (!app.requestSingleInstanceLock()) app.quit();
+
+// ---------- saved data ----------
+const at = (name) => path.join(app.getPath('userData'), name);
+function readJSON(name, fallback) {
+  try { return JSON.parse(readFileSync(at(name), 'utf8')); } catch (err) {
+    // Keep a damaged file for rescue instead of overwriting it.
+    if (err.code !== 'ENOENT') renameSync(at(name), at(`${name}.damaged`));
+    return fallback;
+  }
+}
+function writeJSON(name, data) {
+  writeFileSync(at(`${name}.tmp`), JSON.stringify(data), { mode: 0o600 });
+  renameSync(at(`${name}.tmp`), at(name));
+}
+
+// { links: { [provider]: { secret, signedIn, baseURL, model, list, off } }, main, backup, limit, boss, speak, language, look, host,
+//   rules, words, folders: [{ path, write }], services: [{ id, name, url | command and args, on, mode, rules, scopeOf, preset, family, scope }] }
+let config;
+let library;
+let usage;
+let files;
+let skills;
+let services;
+let browser;
+let main; // the office window
+const CHOICES = ['main', 'backup', 'limit', 'boss', 'speak', 'language', 'look', 'auto', 'hiring', 'maxPeople', 'maxTasks']; // what the page may set
+const saveConfig = () => writeJSON('config.json', config);
+
+// ---------- keys and sign-ins ----------
+const provider = (id) => {
+  const p = PROVIDERS.find((x) => x.id === id);
+  if (!p) throw new Error('Unknown AI provider.');
+  return p;
+};
+const held = {}; // secrets in use this session; also covers systems that cannot encrypt
+const renewing = {}; // sign-ins whose keys run out and get renewed
+
+function secretOf(id) {
+  if (held[id]) return held[id];
+  const secret = config.links[id]?.secret;
+  if (secret && safeStorage.isEncryptionAvailable()) {
+    try { return (held[id] = safeStorage.decryptString(Buffer.from(secret, 'base64'))); } catch { /* made on another computer */ }
+  }
+  return undefined;
+}
+function keep(id, secret) {
+  held[id] = secret;
+  if (safeStorage.isEncryptionAvailable()) (config.links[id] ??= {}).secret = safeStorage.encryptString(secret).toString('base64');
+  saveConfig();
+}
+/** A key, a function that fetches a fresh one, or undefined. */
+function keyFor(p) {
+  const secret = secretOf(p.id);
+  if (p.id !== 'chatgpt') return secret || (p.env && process.env[p.env]) || undefined;
+  if (!secret) return undefined;
+  renewing[p.id] ??= new Renewing(JSON.parse(secret), (tokens) => keep(p.id, JSON.stringify(tokens)));
+  return () => renewing[p.id].get();
+}
+const anthropicFolder = () => process.env.ANTHROPIC_CONFIG_DIR ?? (process.platform === 'win32' ? path.join(process.env.APPDATA ?? '', 'Anthropic') : path.join(os.homedir(), '.config', 'anthropic'));
+/** Krampus keeps its own Claude sign-in, so signing in here never changes who pays for Claude Code. */
+const ownClaude = () => path.join(app.getPath('userData'), 'claude');
+function useOwnClaude() {
+  if (existsSync(path.join(ownClaude(), 'credentials'))) process.env.ANTHROPIC_CONFIG_DIR = ownClaude(); // where the Claude SDK looks
+}
+const consoleSignIn = () => !!process.env.ANTHROPIC_AUTH_TOKEN || existsSync(path.join(anthropicFolder(), 'credentials'));
+
+/** A provider that is ready to use, or null. */
+function linkFor(id, model) {
+  const p = PROVIDERS.find((x) => x.id === id);
+  const saved = p && config.links[id];
+  if (!p || saved?.off) return null;
+  const key = keyFor(p);
+  model ||= saved?.model ?? p.models?.[0];
+  const open = p.keyless ? !!saved : id === 'claude' && consoleSignIn();
+  if (!model || !(key || open)) return null;
+  return { id, name: p.name, key, model, baseURL: saved?.baseURL || p.baseURL, free: id === 'ollama' };
+}
+
+/** The main AI first, then the backup. An agent with an AI of its own ("claude" or "claude:model") uses only that one. */
+function linksFor(who = 'auto') {
+  if (who !== 'auto') {
+    const [id, ...model] = who.split(':');
+    const link = linkFor(id, model.join(':'));
+    if (!link) throw new Error(`${PROVIDERS.find((p) => p.id === id)?.name ?? id} is not connected. Connect it under Settings, AI, or give this agent another AI.`);
+    return [link];
+  }
+  return [...new Set([config.main, config.backup])].map((id) => linkFor(id)).filter(Boolean);
+}
+
+/** What agents may use outside the office, for the settings page. */
+const outside = () => ({
+  rules: rules(), words: config.words, folders: config.folders, back: BACK, services: services.describe(), skills: skills.index,
+  presets: PRESETS.map(({ id, name, does, client, token, help, how, family, command, args }) => ({ id, name, does, client, token, help, how, at: command && [command, ...args].join(' '), ready: !!family && !!clientOf(family) })),
+  system: { screen: screen.allowed('screen'), control: screen.allowed('control') },
+});
+const rules = () => ({ ...KINDS, ...config.rules });
+/** One service's secrets, encrypted like the keys of the AIs. */
+const storeOf = (id) => ({
+  get: () => JSON.parse(secretOf(`service:${id}`) ?? '{}'),
+  set(change) { keep(`service:${id}`, JSON.stringify({ ...this.get(), ...change })); },
+});
+const clientOf = (family) => config.services.filter((s) => s.family === family).map((s) => storeOf(s.id).get()).find((s) => s.clientId);
+const service = (id) => { const s = config.services.find((x) => x.id === id); if (!s) throw new Error('That connection is gone.'); return s; };
+/** Lets a sign-in use your real browser. Only one is waited for at a time. */
+function yourBrowser() {
+  signingIn?.abort();
+  signingIn = new AbortController();
+  return { signal: signingIn.signal, open: (url) => shell.openExternal(url) };
+}
+
+const connections = () => ({
+  providers: PROVIDERS.map((p) => {
+    const saved = config.links[p.id] ?? {};
+    const link = linkFor(p.id);
+    return {
+      id: p.id, name: p.name, hint: p.hint, keyUrl: p.keyUrl, usageUrl: p.usageUrl, keyless: !!p.keyless, signIn: p.signIn, signInOnly: !!p.signInOnly,
+      models: saved.list ?? (p.models ?? []).map((id) => ({ id })), baseURL: saved.baseURL || p.baseURL, model: saved.model ?? p.models?.[0] ?? '', connected: !!link,
+      signedIn: !!link && (!!saved.signedIn || (p.id === 'claude' && typeof link.key !== 'string')), onComputer: !!link && !p.keyless && !saved.signedIn && !secretOf(p.id),
+      ready: !saved.off && (!!keyFor(p) || (p.id === 'claude' && consoleSignIn())), // connected apart from choosing a model
+    };
+  }),
+  ...Object.fromEntries(CHOICES.map((k) => [k, config[k]])), folder: files.root, outside: outside(),
+});
+
+/** Checks that a sign-in or key works by asking for the models it may use. */
+async function check(p, key, baseURL) {
+  let list;
+  try { list = await listModels({ id: p.id, name: p.name, key, baseURL: baseURL || p.baseURL }); } catch (err) { throw new Error(explain(err, p.name).message); }
+  return list.slice(0, 600);
+}
+/** After connecting: remember the models, choose a sensible one, and use this AI if there is no other. */
+function connected(p, list, extra = {}) {
+  const saved = (config.links[p.id] = { ...config.links[p.id], off: undefined, list, ...extra });
+  const best = (re) => list.map((m) => m.id).filter((id) => re.test(id)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
+  if (!saved.model && p.id === 'chatgpt') saved.model = list[0]?.id;
+  if (!saved.model && p.id === 'openrouter') saved.model = best(/^anthropic\/claude-opus-[\d.]+$/);
+  if (!linkFor(config.main) && saved.model) config.main = p.id;
+  else if (p.id !== config.main && !linkFor(config.backup)) config.backup = p.id;
+  saveConfig();
+  return connections();
+}
+
+// ---------- requests from the page ----------
+const jobs = new Map(); // id -> { abort, waiting: Map of questions put to the page }
+let signingIn;
+
+/** The tools one colleague has for this job, and the words that explain them. */
+function outsideFor(kind, me, { call, signal, links, asked }) {
+  if (kind === 'advise' || kind === 'settle') return {};
+  const judge = (request) => brain.judge(links, { ...request, asked }, { signal, onUsage: (u) => usage.add(u, me.name) });
+  const gate = new Gate(async (request) => JSON.parse(await call('approve', request)), judge);
+  const all = kind === 'plan' || kind === 'assign'; // whoever hands out work should know what everyone has
+  const mine = (x) => x.on && (all || concerns(x.scopeOf ?? x.scope, me));
+  const known = skills.index.filter(mine);
+  const readSkill = async (skill, file) => {
+    if (!known.some((s) => s.name === skill)) throw new Error(`You have no skill called ${skill}.`);
+    const text = await skills.read(skill, file);
+    return file ? text : `${text}\n\n[This skill's folder is ${skills.folder(skill)}. Its files: ${(await skills.files(skill)).join(', ')}]`;
+  };
+  return {
+    tools: all ? [] : hands({ me, files, gate, rules, signal, browser, screen, connections: services, skills: known, readSkill }),
+    equipment: equipment({
+      files, words: config.words, skills: known, canBrowse: rules().browse !== 'never', canSee: rules().look !== 'never',
+      services: config.services.filter(mine).filter((s) => services.live.get(s.id)?.state === 'on').map((s) => ({ name: s.name, scope: s.scopeOf })),
+    }),
+  };
+}
+
+const about = () => ({ library: library.index, usage: usage.summary() });
+
+const handlers = {
+  load: () => ({ office: readJSON('office.json', null), ...connections(), ...about() }),
+  save: (office) => writeJSON('office.json', office),
+
+  async connect({ id, key, baseURL }) {
+    const p = provider(id);
+    if (id !== 'claude') checkBaseURL(baseURL || p.baseURL);
+    key = key?.trim();
+    const list = await check(p, key || keyFor(p), baseURL);
+    if (key) keep(id, key);
+    return connected(p, list, { baseURL: baseURL || undefined, ...(key && { signedIn: undefined }) });
+  },
+  async signIn({ id }) {
+    const p = provider(id);
+    const io = yourBrowser();
+    try {
+      if (id === 'claude') {
+        await claudeConsole({ ...io, dir: path.join(app.getPath('userData'), 'helper'), folder: ownClaude() });
+        useOwnClaude();
+        delete held.claude; // the sign-in replaces a key pasted earlier
+        return connected(p, await check(p), { signedIn: true, secret: undefined });
+      }
+      if (id === 'openrouter') keep(id, await openRouter(io));
+      else if (id === 'chatgpt') {
+        config.host ??= `urn:uuid:${randomUUID()}`;
+        saveConfig(); // OpenAI wants the same name for this computer every time
+        const tokens = await chatGPT(config.host, io);
+        delete renewing[id];
+        keep(id, JSON.stringify(tokens));
+      } else throw new Error(`${p.name} has no sign-in for other apps. Use a key.`);
+      return connected(p, await check(p, keyFor(p)), { signedIn: true });
+    } catch (err) {
+      return { error: err.message };
+    }
+  },
+  cancelSignIn: () => signingIn?.abort(),
+  async disconnect({ id }) {
+    provider(id);
+    if (id === 'chatgpt' && keyFor(provider(id))) await renewing[id].signOut();
+    delete held[id];
+    delete renewing[id];
+    config.links[id] = { off: true };
+    if (config.backup === id) config.backup = '';
+    if (config.main === id) { config.main = linkFor(config.backup) ? config.backup : 'claude'; if (config.backup === config.main) config.backup = ''; }
+    saveConfig();
+    return connections();
+  },
+  /** Fresh model lists for everything that is connected. */
+  async models() {
+    await Promise.all(PROVIDERS.filter((p) => linkFor(p.id)).map(async (p) => {
+      const link = linkFor(p.id);
+      const list = await check(p, link.key, link.baseURL).catch(() => null);
+      if (list?.length) config.links[p.id] = { ...config.links[p.id], list };
+    }));
+    saveConfig();
+    return connections();
+  },
+  configure({ id, model, ...rest }) {
+    if (id) { provider(id); (config.links[id] ??= {}).model = model?.trim() || undefined; }
+    for (const k of CHOICES) if (k in rest) config[k] = rest[k];
+    if (config.backup === config.main) config.backup = '';
+    saveConfig();
+    return connections();
+  },
+  /** This month's use, and what OpenRouter says is left on the account. */
+  async usage() {
+    const link = linkFor('openrouter');
+    if (link) {
+      const res = await fetch('https://openrouter.ai/api/v1/key', { headers: { authorization: `Bearer ${link.key}` } }).catch(() => null);
+      const { data } = (res?.ok && (await res.json())) || {};
+      if (data) usage.limits.openrouter = { spent: data.usage_monthly, limit: data.limit, remaining: data.limit_remaining };
+    }
+    return usage.summary();
+  },
+
+  /** Runs one piece of thinking. Progress goes out as events; parent is the job that asked for it. */
+  async job({ id, kind, brain: who, parent, ...data }, sender) {
+    if (!['plan', 'chat', 'work', 'advise', 'assign', 'settle'].includes(kind)) throw new Error('Unknown request.');
+    const job = { abort: new AbortController(), waiting: new Map() };
+    const above = jobs.get(parent)?.abort.signal;
+    const signal = above ? AbortSignal.any([above, job.abort.signal]) : job.abort.signal;
+    const emit = (event) => !sender.isDestroyed() && sender.send('event', { id, ...event });
+    jobs.set(id, job);
+    let name;
+    try {
+      const links = linksFor(who);
+      name = links[0]?.name;
+      const over = links.length && usage.over(config.limit);
+      if (over) return { error: over };
+      const me = { name: data.me.name, dept: data.me.dept };
+      const about = [data.text, data.question, data.task && `${data.task.title} ${data.task.brief}`].filter(Boolean).join(' ');
+      const call = (what, input) => new Promise((done, fail) => {
+        if (signal.aborted) throw new Stopped();
+        const n = randomUUID();
+        job.waiting.set(n, { done, fail });
+        signal.addEventListener('abort', () => fail(new Stopped()), { once: true });
+        emit({ type: 'call', call: n, name: what, input });
+      });
+      if (links.length) await services.ready();
+      const all = {
+        ...data, boss: config.boss, signal, ...(links.length && outsideFor(kind, me, { call, signal, links, asked: data.asked })),
+        know: links.length ? await library.brief(about, me) : null,
+        search: (query) => library.search(query, me),
+        call, // asks the office, on the page, to do something. Resolves with what came of it
+        onText: (delta, reset) => emit({ type: 'text', delta, reset: !!reset }),
+        onStep: (text) => emit({ type: 'step', text }),
+        onUsage: (u) => {
+          usage.add(u, data.me.name);
+          emit({ type: 'usage', usage: usage.summary() });
+          if (jobs.has(id) && (job.over = usage.over(config.limit))) job.abort.abort(); // long work stops at the limit too
+        },
+        onLimits: (from, limits) => { if (limits) usage.limits[from] = limits; },
+      };
+      return await (links.length ? brain[kind](links, all) : demo[kind](all));
+    } catch (err) {
+      const { message, stopped } = explain(err, name);
+      return job.over ? { error: job.over } : { error: message, stopped };
+    } finally {
+      jobs.delete(id);
+    }
+  },
+  stop: ({ id }) => jobs.get(id)?.abort.abort(),
+  answer({ id, call, text, error }) {
+    const waiting = jobs.get(id)?.waiting.get(call);
+    if (error) waiting?.fail(new Error(error));
+    else waiting?.done(String(text ?? ''));
+  },
+
+  // ---------- library ----------
+  async learn({ name, bytes, text, policy, scope }) {
+    const ask = async (question, file) => {
+      const links = linksFor();
+      if (!links.length) throw new Error(`Connect an AI first. It is needed to read ${file.name}.`);
+      const over = usage.over(config.limit);
+      if (over) throw new Error(over);
+      try { return (await brain.read(links, question, file, { onUsage: (u) => usage.add(u, 'Library') })).result; } catch (err) { throw new Error(explain(err, links[0].name).message); }
+    };
+    await library.add({ name, bytes, text, policy, scope }, ask);
+    return about();
+  },
+  async changeDoc(doc) { await library.change(doc); return about(); },
+  async forget({ id }) { await library.remove(id); return about(); },
+  async readDoc({ id }) { return { text: (await library.text(id)).slice(0, 200_000) }; },
+
+  // ---------- what agents may use outside the office ----------
+  setRules({ rules: next = {}, words: text }) {
+    for (const [k, v] of Object.entries(next)) if (k in KINDS && RULES.includes(v)) config.rules[k] = v;
+    if (text != null) config.words = String(text).slice(0, 10_000);
+    saveConfig();
+    return connections();
+  },
+  async shareFolder() {
+    const { filePaths } = await dialog.showOpenDialog(main, { title: 'Share a folder with your team', buttonLabel: 'Share', properties: ['openDirectory', 'createDirectory'] });
+    if (filePaths[0] && !config.folders.some((f) => f.path === filePaths[0])) config.folders.push({ path: filePaths[0], write: true });
+    saveConfig();
+    return connections();
+  },
+  changeFolder({ path: at, write, remove }) {
+    if (remove) config.folders = config.folders.filter((f) => f.path !== at);
+    else Object.assign(config.folders.find((f) => f.path === at) ?? {}, { write: !!write });
+    saveConfig();
+    return connections();
+  },
+  async allow({ what }) { if (screen.allowed(what)) return connections(); await screen.openPane(what); return {}; },
+  showBrowser({ who }) { browser.show(String(who)); },
+
+  async addService({ preset, name, url, command, clientId, clientSecret, token, env, mode }) {
+    const p = PRESETS.find((x) => x.id === preset);
+    const [program, ...args] = p ? [p.command, ...(p.args ?? [])] : words(command ?? '');
+    const at = p?.url ?? url?.trim();
+    if (at) checkBaseURL(at); else if (!program) throw new Error('Give an address or a command.');
+    const secrets = { clientId: clientId?.trim(), clientSecret: clientSecret?.trim(), token: token?.trim() };
+    const known = p?.family && clientOf(p.family);
+    if (known && !secrets.clientId) Object.assign(secrets, { clientId: known.clientId, clientSecret: known.clientSecret });
+    if (p?.client && !secrets.clientId) throw new Error(`${p.name} needs a client ID.`);
+    if (p?.token && !secrets.token) throw new Error(`${p.name} needs a token.`);
+    if (env?.trim()) {
+      const lines = env.trim().split('\n').map((l) => /^\s*([A-Za-z_]\w*)\s*=\s*(.*?)\s*$/.exec(l));
+      if (lines.includes(null)) throw new Error('Write each setting on its own line, as NAME=value.');
+      secrets.env = Object.fromEntries(lines.map(([, k, v]) => [k, v]));
+    }
+    const id = randomUUID().slice(0, 8);
+    const title = (name?.trim() || p?.name || (at ? new URL(at).hostname : program)).slice(0, 40);
+    const taken = config.services.filter((s) => s.name === title || s.name.startsWith(`${title} `)).length;
+    if (Object.values(secrets).some(Boolean)) storeOf(id).set(secrets);
+    config.services.push({ id, name: taken ? `${title} ${taken + 1}` : title, ...(at ? { url: at } : { command: program, args }), on: true, mode: RULES.includes(mode) ? mode : 'auto', rules: {}, scopeOf: 'all', preset, family: p?.family, scope: p?.scope });
+    saveConfig();
+    await services.open(id, yourBrowser());
+    return { ...connections(), added: id };
+  },
+  async openService({ id }) { service(id); await services.open(id, yourBrowser()); return connections(); },
+  async changeService({ id, on, mode, scope, tool, rule }) {
+    const s = service(id);
+    if (RULES.includes(mode)) s.mode = mode;
+    if (scope) s.scopeOf = String(scope);
+    if (tool) { if (RULES.includes(rule)) s.rules[tool] = rule; else delete s.rules[tool]; }
+    if (on != null && on !== s.on) { s.on = !!on; if (on) await services.open(id); else await services.close(id); }
+    saveConfig();
+    return connections();
+  },
+  async dropService({ id }) {
+    service(id);
+    await services.close(id);
+    config.services = config.services.filter((s) => s.id !== id);
+    delete held[`service:${id}`];
+    delete config.links[`service:${id}`];
+    saveConfig();
+    return connections();
+  },
+  /** Some programs sign in with a code you type on a web page. They have a tool for it. */
+  async loginService({ id }) { service(id); const said = await services.use(id, 'login', {}); return { said: said.text ?? said }; },
+
+  async findSkills({ link }) { return { found: await skills.find(link?.trim() ?? '') }; },
+  async pickSkills() {
+    const { filePaths } = await dialog.showOpenDialog(main, { title: 'Choose a folder with a SKILL.md', buttonLabel: 'Look inside', properties: ['openDirectory'] });
+    return { found: filePaths[0] ? await skills.find(filePaths[0]) : null };
+  },
+  async addSkill({ key }) { await skills.add(key); return connections(); },
+  async writeSkill(skill) { await skills.write(skill); return connections(); },
+  async changeSkill(change) { skills.change(change); return connections(); },
+  async dropSkill({ name }) { await skills.remove(name); return connections(); },
+  async readSkill({ name }) { return { text: await skills.read(name), files: await skills.files(name) }; },
+
+  // Shown in the file manager, never launched: an agent could have written a script.
+  async reveal({ file, earlier }) {
+    if (earlier) { mkdirSync(files.backups, { recursive: true }); await shell.openPath(files.backups); return; }
+    if (!file) { await files.list(); await shell.openPath(files.root); return; }
+    shell.showItemInFolder((await files.resolve(file)).full);
+  },
+  async microphone() {
+    return { allowed: process.platform === 'darwin' ? await systemPreferences.askForMediaAccess('microphone') : true };
+  },
+};
+
+// ---------- window ----------
+const SERVED = [
+  'app/', 'node_modules/three/build/', 'node_modules/three/examples/jsm/',
+  'node_modules/@huggingface/transformers/dist/', 'node_modules/onnxruntime-web/dist/',
+];
+
+function serve(request) {
+  const { host, pathname } = new URL(request.url);
+  const rel = path.posix.normalize(decodeURIComponent(pathname)).replace(/^\/+/, '') || 'app/index.html';
+  if (host !== 'krampus' || !SERVED.some((dir) => rel.startsWith(dir))) return new Response('Not found', { status: 404 });
+  return net.fetch(pathToFileURL(path.join(ROOT, rel)).toString());
+}
+
+function openWindow() {
+  const win = (main = new BrowserWindow({
+    width: 1440, height: 900, minWidth: 900, minHeight: 600,
+    title: 'Krampus', icon: ICON, backgroundColor: '#c9d9b8', autoHideMenuBar: true,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    webPreferences: {
+      preload: path.join(ROOT, 'src/preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false,
+      backgroundThrottling: false, // the office keeps working while you do something else
+    },
+  }));
+  win.on('closed', () => { main = null; browser.closeAll(); }); // hidden windows would keep the app alive
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.loadURL(`${ORIGIN}/app/index.html`);
+}
+
+app.whenReady().then(async () => {
+  if (!app.isPackaged) app.dock?.setIcon(ICON); // or npm start shows the Electron icon
+  mkdirSync(app.getPath('userData'), { recursive: true });
+  config = { links: {}, main: 'claude', backup: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, rules: {}, words: '', folders: [], services: [], ...readJSON('config.json', {}) };
+  useOwnClaude();
+  skills = new Skills(path.join(realpathSync(app.getPath('userData')), 'skills'), readJSON('skills.json', []), (index) => writeJSON('skills.json', index));
+  const own = realpathSync(app.getPath('userData')); // rules and sign-ins live here, so agents never get in, except to read skills
+  files = new Workspace(process.env.KRAMPUS_FOLDER ?? path.join(os.homedir(), 'Krampus'), () => [...config.folders, { path: skills.root, write: false, skill: true }], (p) => inside(own, p) && !inside(skills.root, p), path.join(own, 'earlier versions'));
+  services = new Connections({ list: () => config.services, store: storeOf, version: app.getVersion(), changed: () => main?.webContents.send('event', { type: 'settings', settings: connections() }) });
+  browser = new Browser((p) => files.resolve(p).then(() => true));
+  library = new Library(at('library'), readJSON('library.json', []), (index) => writeJSON('library.json', index));
+  usage = new Usage(readJSON('usage.json', {}), (data) => writeJSON('usage.json', data));
+  protocol.handle('app', serve);
+  session.defaultSession.setPermissionRequestHandler((wc, permission, allow, details) => {
+    const ours = details.requestingUrl.startsWith(`${ORIGIN}/`);
+    allow(ours && (permission === 'notifications' || (permission === 'media' && !details.mediaTypes?.includes('video'))));
+  });
+  for (const [name, fn] of Object.entries(handlers)) {
+    ipcMain.handle(name, async (e, data) => {
+      if (!e.senderFrame?.url.startsWith(`${ORIGIN}/`)) return { error: 'Refused.' };
+      try { return (await fn(data ?? {}, e.sender)) ?? {}; } catch (err) { return { error: err.message }; }
+    });
+  }
+  openWindow();
+  if (CHECKING) return (await import('./check.js')).check({ page: main.webContents, files, browser });
+  shellPath(); // asked early, so the first command does not wait for it
+  for (const s of config.services) if (s.on) services.open(s.id);
+  app.on('activate', () => main ?? openWindow());
+});
+app.on('second-instance', () => {
+  if (main?.isMinimized()) main.restore();
+  main?.focus();
+});
+app.on('before-quit', () => { browser?.closeAll(); services?.closeAll(); });
+app.on('window-all-closed', () => process.platform !== 'darwin' && app.quit());

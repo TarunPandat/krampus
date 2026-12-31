@@ -1,0 +1,109 @@
+{
+  "name": "krampus",
+  "productName": "Krampus",
+  "version": "0.1.0",
+  "author": "Krampus contributors",
+  "desktopName": "krampus.desktop",
+  "description": "A desktop office where AI agents work like people, and you are the boss.",
+  "license": "MIT",
+  "homepage": "https://github.com/TarunPandat/krampus",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TarunPandat/krampus.git"
+  },
+  "type": "module",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "check": "electron . --check",
+    "test": "node --test --test-timeout=60000",
+    "dist": "electron-builder --publish never"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@huggingface/transformers": "^4.4.0",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "openai": "^7.83.0",
+    "three": "^0.188.0",
+    "unpdf": "^3.1.1"
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "electron",
+    "claude",
+    "openai",
+    "qwen",
+    "office",
+    "voice",
+    "game"
+  ],
+  "build": {
+    "appId": "io.github.tarunpandat.krampus",
+    "npmRebuild": false,
+    "artifactName": "Krampus-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "app/**",
+      "src/**",
+      "LICENSE",
+      "!node_modules/{onnxruntime-node,sharp,onnxruntime-common,adm-zip,global-agent}/**",
+      "!node_modules/@img/**",
+      "!node_modules/onnxruntime-web/**",
+      "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.{mjs,wasm}",
+      "!node_modules/@huggingface/**",
+      "node_modules/@huggingface/transformers/dist/transformers.min.js",
+      "!node_modules/three/**",
+      "node_modules/three/build/three.{module,core}.js",
+      {
+        "from": "node_modules/three/examples/jsm",
+        "to": "node_modules/three/examples/jsm",
+        "filter": [
+          "{controls,environments,geometries,utils}/*.js"
+        ]
+      },
+      "!**/*.{map,d.ts,d.mts,d.cts,ts}"
+    ],
+    "mac": {
+      "icon": "app/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "identity": "-",
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Krampus listens only after you press the microphone button. Speech is turned into text on this computer.",
+        "NSAppleEventsUsageDescription": "Krampus types and presses keys in other apps only after you allow it."
+      }
+    },
+    "win": {
+      "icon": "app/icon.png",
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "icon": "app/icon.png",
+      "category": "Office",
+      "syncDesktopName": true,
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "maintainer": "Krampus contributors"
+    }
+  }
+}

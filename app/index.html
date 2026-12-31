@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Krampus</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-Ar1XcaSDZhGpWRo8pPhhJ5uS97Bw32zSk5BeRXOL6N4='; worker-src 'self' blob:; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src blob:; connect-src 'self' blob: https://huggingface.co https://*.huggingface.co https://*.hf.co">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="stage" aria-label="Office">
+  <header id="strip">
+    <select id="model" class="chip" aria-label="AI model for everyone" hidden></select>
+    <button id="connect" class="chip nudge">Demo mode. Connect an AI</button>
+    <button id="usage" class="chip" aria-label="Usage and limits" hidden></button>
+    <span id="count" class="chip"></span>
+    <nav aria-label="Office tools">
+      <button id="whole" class="chip"></button>
+      <button id="company" class="chip"></button>
+      <button id="layout" class="chip"></button>
+      <button id="library" class="chip"></button>
+      <button id="settings" class="chip"></button>
+    </nav>
+  </header>
+  <section id="front">
+    <div id="log" aria-live="polite" hidden></div>
+    <form id="command" class="composer"></form>
+  </section>
+</main>
+<aside id="dock" aria-label="Office panel"></aside>
+<dialog id="dialog"></dialog>
+</body>
+</html>

@@ -1,0 +1,57 @@
+// The app tries itself out with a throwaway profile: npm run check. The same on Windows, macOS and Linux.
+import { app } from 'electron';
+import { pathToFileURL } from 'node:url';
+import { runCommand } from './shell.js';
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function check({ page, files, browser }) {
+  const wrong = [];
+  page.on('console-message', (e) => { if (e.level === 'error') wrong.push(e.message); });
+  const see = async (code, what) => {
+    for (let i = 0; i < 150; i++) {
+      const out = await page.executeJavaScript(code, true).catch(() => null);
+      if (out) return out;
+      await wait(200);
+    }
+    throw new Error(`${what} did not show up. ${wrong.join(' ')}`.trim());
+  };
+  const steps = {
+    'the office opens with its team': async () => `${await see('document.querySelectorAll(".person").length', 'The team')} people`,
+    'the office is drawn in 3D': () => see('(() => { const c = document.querySelector("#stage canvas"); const gl = c?.getContext("webgl2"); return gl && !gl.isContextLost() && `${c.width} by ${c.height}`; })()', 'The 3D view'),
+    'everyone can be drawn': async () => `${await page.executeJavaScript(`(async () => {
+      const [{ Human }, { Robot }, { NAMES }] = await Promise.all(['human', 'robot', 'roles'].map((f) => import('./' + f + '.js')));
+      const names = [...NAMES, ...Array.from({ length: 80 }, (_, i) => 'Bot ' + i)]; // looks are picked from the name
+      for (const name of names) for (const Kind of [Human, Robot]) try { new Kind({ name, color: '#4488aa', role: 'Tester' }); } catch (err) { throw new Error(name + ': ' + err.message); }
+      return names.length;
+    })()`, true)} names`,
+    'the chief answers': async () => {
+      await page.executeJavaScript('(() => { const t = document.querySelector("#command textarea"); t.value = "Hello?"; t.form.requestSubmit(); })()', true);
+      return see('document.querySelector("#log .msg.agent:not(:has(.dots))")?.innerText', 'The answer');
+    },
+    'every settings screen opens': async () => {
+      const names = await page.executeJavaScript('(async () => { document.querySelector("#settings").click(); const names = [...document.querySelectorAll(".settings [role=tab]")].map((b) => b.textContent); for (const n of names) { [...document.querySelectorAll(".settings [role=tab]")].find((b) => b.textContent === n).click(); if (!document.querySelector(".settings [role=tabpanel]").innerText) throw new Error(n); } document.querySelector("#dialog").close(); return names; })()', true);
+      return names.join(', ');
+    },
+    'files are written and found again': async () => {
+      await files.write('check/page.html', '<title>Checked</title><button>Press here</button>');
+      if (!(await files.list()).includes('check/page.html')) throw new Error('The file is not in the list.');
+    },
+    'commands run': async () => {
+      const said = await runCommand('echo it works', { cwd: files.root });
+      if (!/it works\s*\n\[Exit code 0\]/.test(said)) throw new Error(said);
+    },
+    'their browser reads a page': async () => {
+      const said = await browser.open('Check', pathToFileURL((await files.resolve('check/page.html')).full).href);
+      if (!said.includes('button "Press here"')) throw new Error(said);
+      if (!(await browser.picture('Check')).data) throw new Error('The picture is empty.');
+    },
+    'nothing went wrong in the window': () => { if (wrong.length) throw new Error(wrong.join('\n')); },
+  };
+  let bad = 0;
+  for (const [name, step] of Object.entries(steps)) {
+    try { const said = await step(); console.log(`ok      ${name}${said ? `: ${said}` : ''}`); } catch (err) { bad++; console.log(`FAILED  ${name}: ${err.message}`); }
+  }
+  console.log(`${process.platform} ${process.arch}: ${bad ? `${bad} failed` : 'all good'}`);
+  app.exit(bad ? 1 : 0);
+}

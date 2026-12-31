@@ -1,0 +1,54 @@
+# Push a tag such as v0.1.0 and the installers appear on the Releases page.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist
+      # Opens the packed app once, so a missing file is found before anyone installs it.
+      - shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; xvfb-run -a dist/linux-unpacked/krampus --check ;;
+            macOS) dist/mac*/Krampus.app/Contents/MacOS/Krampus --check ;;
+            Windows) dist/win-unpacked/Krampus.exe --check ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          merge-multiple: true
+      - run: gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --title "Krampus $TAG" --generate-notes
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
