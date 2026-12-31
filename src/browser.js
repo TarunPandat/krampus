@@ -110,8 +110,15 @@ export class Browser {
   }
   async picture(who) {
     if (!this.at(who)) throw new Error('No page is open yet. Use open_page first.');
-    const shot = await this.window(who).webContents.capturePage(); // the window stays hidden, but with stayHidden Windows and Linux draw no page to take
-    return { media: 'image/jpeg', data: shot.resize({ width: 1200 }).toJPEG(80).toString('base64') };
+    const page = this.window(who).webContents;
+    // A hidden page is drawn only once someone asks for its picture (so no stayHidden here), and until then the answer is an error.
+    for (let tries = 1; ; tries++) {
+      const shot = await page.capturePage().catch((err) => { if (tries === 20) throw err; });
+      if (shot && !shot.isEmpty()) return { media: 'image/jpeg', data: shot.resize({ width: 1200 }).toJPEG(80).toString('base64') };
+      if (tries === 20) throw new Error('The page could not be drawn.');
+      page.invalidate();
+      await new Promise((r) => setTimeout(r, 250));
+    }
   }
   /** The boss looks at it, or signs in somewhere for them. */
   show(who) { const win = this.window(who); if (!win.webContents.getURL()) win.loadURL('https://duckduckgo.com/').catch(() => {}); win.show(); }
