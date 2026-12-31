@@ -31,6 +31,11 @@ jobs:
         run: |
           sudo apt-get install -y ./dist/*.deb
           xvfb-run -a krampus --check
+      - if: runner.os == 'Linux'
+        continue-on-error: true # shows whether the AppImage opens too, which depends on the system more than the package does
+        run: |
+          chmod +x dist/*.AppImage
+          xvfb-run -a dist/*.AppImage --check
       - if: runner.os == 'macOS'
         run: |
           hdiutil attach -nobrowse -mountpoint /tmp/krampus dist/*.dmg
@@ -62,7 +67,7 @@ jobs:
         with:
           path: installers
           merge-multiple: true
-      - run: gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --title "Krampus $TAG" --notes "$NOTES"
+      - run: gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --title "Krampus $TAG" --notes "$NOTES" --generate-notes
         env:
           NOTES: |
             Which file to take, and what to do about the warning at the first start: [Install](https://github.com/TarunPandat/krampus#install).
