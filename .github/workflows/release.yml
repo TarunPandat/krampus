@@ -32,7 +32,8 @@ jobs:
           sudo apt-get install -y ./dist/*.deb
           xvfb-run -a krampus --check
       - if: runner.os == 'Linux'
-        continue-on-error: true # shows whether the AppImage opens too, which depends on the system more than the package does
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1 # Ubuntu no longer comes with FUSE 2
         run: |
           chmod +x dist/*.AppImage
           xvfb-run -a dist/*.AppImage --check

@@ -22,6 +22,8 @@ Download the file for your computer from the [Releases page](https://github.com/
 
 The files are not signed with a paid certificate, so the first start shows a warning. On Windows, choose More info, then Run anyway. On macOS, open System Settings, Privacy & Security, and choose Open Anyway. After an update macOS may ask once more to let Krampus use its saved keys.
 
+If the AppImage says that it requires FUSE, install the package `libfuse2` (on newer Ubuntu versions `libfuse2t64`), or start the file with `APPIMAGE_EXTRACT_AND_RUN=1` in front of its name.
+
 ### From the source
 
 You need [Node.js](https://nodejs.org) 22 or newer and Git, on macOS, Windows or Linux.
