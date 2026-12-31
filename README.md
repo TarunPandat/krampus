@@ -10,7 +10,21 @@ Tell the office what you need, by voice or by typing. Your chief of staff splits
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 22 or newer and Git. It is written for macOS, Windows and Linux. `npm run check` opens the app once with a throwaway office and tells you if something does not work on your computer.
+Download the file for your computer from the [Releases page](https://github.com/TarunPandat/krampus/releases/latest):
+
+| Computer | File ending in |
+|---|---|
+| Windows | `win-x64.exe` |
+| Mac with an Apple chip | `mac-arm64.dmg` |
+| Mac with an Intel chip | `mac-x64.dmg` |
+| Ubuntu, Debian and relatives | `linux-amd64.deb` |
+| Other Linux systems | `linux-x86_64.AppImage`. Make it executable first |
+
+The files are not signed with a paid certificate, so the first start shows a warning. On Windows, choose More info, then Run anyway. On macOS, open System Settings, Privacy & Security, and choose Open Anyway. After an update macOS may ask once more to let Krampus use its saved keys.
+
+### From the source
+
+You need [Node.js](https://nodejs.org) 22 or newer and Git, on macOS, Windows or Linux.
 
 ```bash
 git clone https://github.com/TarunPandat/krampus.git
@@ -19,7 +33,9 @@ npm install
 npm start
 ```
 
-The first install downloads about 1 GB of packages, mostly Electron and the speech engine. The app opens in demo mode with a full office, so you can look around before connecting an AI. In demo mode the answers are scripted and nothing is sent anywhere.
+`npm install` downloads about 1 GB of packages, mostly Electron and the speech engine. `npm run check` opens the app once with a throwaway office and tells you if something does not work on your computer.
+
+The app opens in demo mode with a full office, so you can look around before connecting an AI. In demo mode the answers are scripted and nothing is sent anywhere.
 
 ## What you can do
 
@@ -101,11 +117,7 @@ Press the microphone and speak. Speech is turned into text on your computer by W
 
 ## Installers
 
-`npm run dist` builds an installer for the system you are on, in `dist`. Pushing a tag such as `v0.1.0` builds all three on GitHub and puts them on the Releases page.
-
-The release first opens each packed app once and stops if something is broken.
-
-The installers are not signed with a paid certificate, so the first start shows a warning, and after an update macOS may ask once more to let Krampus use its saved keys. On macOS, open System Settings, Privacy & Security, and choose Open Anyway. On Windows, choose More info, then Run anyway.
+`npm run dist` builds an installer for the system you are on, in `dist`. Pushing a tag such as `v0.1.0` builds them for every system on GitHub, installs and opens each app once, and puts the files on the Releases page if nothing is broken.
 
 ## For developers
 

@@ -74,8 +74,7 @@
       "icon": "app/icon.png",
       "category": "public.app-category.productivity",
       "target": [
-        "dmg",
-        "zip"
+        "dmg"
       ],
       "identity": "-",
       "entitlements": "build/entitlements.mac.plist",

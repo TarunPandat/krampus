@@ -1,15 +1,19 @@
 # Push a tag such as v0.1.0 and the installers appear on the Releases page.
+# When something about packaging changes, they are built and tried out too, but not published.
 name: Release
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    paths: ['.github/workflows/release.yml', package.json, package-lock.json, 'build/**']
 permissions:
   contents: read
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -20,26 +24,34 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run dist
-      # Opens the packed app once, so a missing file is found before anyone installs it.
-      - shell: bash
+      # Installs the app like a user would and opens it once, so a missing file is found before anyone gets it.
+      - if: runner.os == 'Linux'
         run: |
-          case "$RUNNER_OS" in
-            Linux) sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; xvfb-run -a dist/linux-unpacked/krampus --check ;;
-            macOS) dist/mac*/Krampus.app/Contents/MacOS/Krampus --check ;;
-            Windows) dist/win-unpacked/Krampus.exe --check ;;
-          esac
+          sudo apt-get install -y ./dist/*.deb
+          xvfb-run -a krampus --check
+      - if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/krampus dist/*.dmg
+          cp -R /tmp/krampus/Krampus.app /Applications/
+          codesign --verify --deep --strict /Applications/Krampus.app
+          /Applications/Krampus.app/Contents/MacOS/Krampus --check
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          MSYS_NO_PATHCONV=1 dist/Krampus-*.exe /S
+          "$LOCALAPPDATA/Programs/krampus/Krampus.exe" --check
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
           path: |
             dist/*.dmg
-            dist/*.zip
             dist/*.exe
             dist/*.AppImage
             dist/*.deb
           if-no-files-found: error
   publish:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -48,7 +60,11 @@ jobs:
         with:
           path: installers
           merge-multiple: true
-      - run: gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --title "Krampus $TAG" --generate-notes
+      - run: gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --title "Krampus $TAG" --notes "$NOTES"
         env:
+          NOTES: |
+            Which file to take, and what to do about the warning at the first start: [Install](https://github.com/TarunPandat/krampus#install).
+
+            Krampus opens in demo mode. Connect an AI under Settings, AI, to put the team to work.
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
