@@ -61,7 +61,7 @@ export class Browser {
     if (!it) {
       const win = new BrowserWindow({
         width: 1200, height: 860, show: false, title: `${who}’s browser`, autoHideMenuBar: true,
-        webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, backgroundThrottling: false },
+        webPreferences: { session: this.session, sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, backgroundThrottling: false, webgl: false /* see enable-unsafe-swiftshader in main.js */ },
       });
       const go = (url) => { if (URL.canParse(url) && web(url)) win.webContents.loadURL(url).catch(() => {}); };
       win.webContents.setWindowOpenHandler(({ url }) => { go(url); return { action: 'deny' }; });
@@ -110,7 +110,7 @@ export class Browser {
   }
   async picture(who) {
     if (!this.at(who)) throw new Error('No page is open yet. Use open_page first.');
-    const shot = await this.window(who).webContents.capturePage(undefined, { stayHidden: true });
+    const shot = await this.window(who).webContents.capturePage(); // the window stays hidden, but with stayHidden Windows and Linux draw no page to take
     return { media: 'image/jpeg', data: shot.resize({ width: 1200 }).toJPEG(80).toString('base64') };
   }
   /** The boss looks at it, or signs in somewhere for them. */
