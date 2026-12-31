@@ -50,9 +50,12 @@ export async function check({ page, files, browser }) {
     },
     'nothing went wrong in the window': () => { if (wrong.length) throw new Error(wrong.join('\n')); },
   };
-  let bad = 0;
   const github = process.env.GITHUB_ACTIONS; // there, failures also go on the summary page, which everyone can read
+  let bad = 0;
+  let now;
+  setTimeout(() => { console.log(`FAILED  ${now}: still not done after two minutes`); if (github) console.log(`::error title=${process.platform}: ${now}::still not done after two minutes`); app.exit(1); }, 110_000);
   for (const [name, step] of Object.entries(steps)) {
+    now = name;
     const start = Date.now();
     const took = () => `${((Date.now() - start) / 1000).toFixed(1)} s`;
     try { const said = await step(); console.log(`ok      ${name}${said ? `: ${said}` : ''} (${took()})`); } catch (err) {

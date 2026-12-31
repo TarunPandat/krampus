@@ -115,7 +115,7 @@ export class Browser {
     // Without a graphics card the office keeps the processor busy, and the first drawing can take some seconds.
     for (const end = Date.now() + 20_000; ;) {
       const late = Date.now() > end;
-      const shot = await page.capturePage().catch((err) => { if (late) throw err; });
+      const shot = await Promise.race([page.capturePage(), new Promise((r) => setTimeout(r, 5000))]).catch((err) => { if (late) throw err; }); // it may also never answer
       if (shot && !shot.isEmpty()) return { media: 'image/jpeg', data: shot.resize({ width: 1200 }).toJPEG(80).toString('base64') };
       if (late) throw new Error('The page could not be drawn.');
       page.invalidate();
