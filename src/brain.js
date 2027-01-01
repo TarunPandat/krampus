@@ -175,7 +175,7 @@ export async function work(links, { task, inputs, leads, asked: _asked, tools: o
       run: (i) => call('ask_boss', i),
     },
   ];
-  const web = links[0]?.id === 'claude';
+  const web = ['claude', 'claudecode'].includes(links[0]?.id);
   const browses = outside.some((t) => t.name === 'open_page');
   const system = `${persona(rest)}
 

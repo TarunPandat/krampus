@@ -18,7 +18,7 @@ export function shellPath() {
   }));
 }
 
-function end(child) {
+export function end(child) {
   if (child.exitCode !== null) return;
   if (win) spawn('taskkill', ['/pid', String(child.pid), '/t', '/f']);
   else try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } // the whole group, so nothing is left running

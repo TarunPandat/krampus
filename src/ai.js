@@ -1,14 +1,20 @@
 // Talks to language models. Claude goes through the Anthropic SDK and OpenAI through its Responses API:
 // a ChatGPT plan allows nothing else, and newer models think and use tools together only there.
+// A Claude plan is used by running the owner's own Claude Code, see claudecode.js.
 // Everyone else speaks the OpenAI chat-completions dialect.
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
+import { checkClaudeCode, runClaudeCode } from './claudecode.js';
 
 export const PROVIDERS = [
   {
     id: 'claude', name: 'Claude', env: 'ANTHROPIC_API_KEY', signIn: 'Sign in with Claude Console', keyUrl: 'https://platform.claude.com/settings/keys',
     usageUrl: 'https://platform.claude.com/usage', billingUrl: 'https://platform.claude.com/spending/billing', models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'],
-    hint: 'Opens your browser at the Claude Console, which bills for use. The first time, Krampus also fetches Anthropic’s small sign-in helper (12 MB). Anthropic does not let other apps run on a Claude.ai plan, but Max, Ultra and Team plans include monthly Console credits you can claim on claude.ai under Settings, Billing.',
+    hint: 'Opens your browser at the Claude Console, which bills for use. The first time, Krampus also fetches Anthropic’s small sign-in helper (12 MB). To use a Claude plan instead, connect Claude Code below. Max, Ultra and Team plans also include monthly Console credits you can claim on claude.ai under Settings, Billing.',
+  },
+  {
+    id: 'claudecode', name: 'Claude Code', program: true, keyless: true, models: ['sonnet', 'opus', 'haiku', 'fable'], usageUrl: 'https://claude.ai/settings/usage',
+    hint: 'Uses your Claude plan. Krampus runs the Claude Code that you installed on this computer and signed in to yourself, and never sees that sign-in. Your team and your own Claude Code share the plan’s limits. With a company plan, ask your admin first.',
   },
   {
     id: 'chatgpt', name: 'ChatGPT', signIn: 'Continue with ChatGPT', signInOnly: true, baseURL: 'https://api.openai.com/v1', usageUrl: 'https://chatgpt.com/settings/usage',
@@ -50,6 +56,10 @@ async function client(link) {
 
 /** Lists models as { id, name }. Doubles as the check that a key works. */
 export async function listModels(link) {
+  if (link.id === 'claudecode') {
+    await checkClaudeCode(link);
+    return PROVIDERS.find((p) => p.id === link.id).models.map((id) => ({ id, name: `Claude ${id[0].toUpperCase()}${id.slice(1)}, newest` })); // it always runs the newest of each
+  }
   const api = await client(link);
   if (link.id === 'chatgpt') { // this sign-in gets its own list, in its own shape
     const { models } = await api.get('/models');
@@ -78,6 +88,7 @@ export function explain(err, asked = 'The AI') {
     return { stopped: true, message: 'Stopped.' };
   }
   const say = (message, canSwitch = true) => ({ message, canSwitch });
+  if (err?.plain) return say(err.message);
   const status = err?.status;
   if (PLAN_ERRORS[err?.code]) return say(PLAN_ERRORS[err.code]);
   if (status === 401 || status === 403) return say(`${name} did not accept the sign-in or key. Check it under Settings, AI.`);
@@ -127,10 +138,10 @@ function limitsFrom(headers, prefix) {
 }
 
 // ---------- shared pieces ----------
-const MAX_TURNS = 120; // real coding takes many small steps
+export const MAX_TURNS = 120; // real coding takes many small steps
 const MAX_RESULT = 60_000; // characters one tool may hand back
 const TOO_LONG = 'The answer was too long and got cut off. Split it into smaller tasks.';
-const TOO_MANY = 'This took too many steps. Split it into smaller tasks.';
+export const TOO_MANY = 'This took too many steps. Split it into smaller tasks.';
 
 const TYPES = { string: (v) => typeof v === 'string', boolean: (v) => typeof v === 'boolean', number: Number.isFinite, integer: Number.isInteger, array: Array.isArray, object: (v) => typeof v === 'object' && v !== null && !Array.isArray(v) };
 /** Names of the inputs that are missing or of the wrong kind. */
@@ -167,8 +178,8 @@ const parsed = (text) => { try { return JSON.parse(text || '{}'); } catch { retu
 const SEEN = 'The pictures from the tools you just used:';
 
 /** Messages may hold files: { type: 'file', name, media, data } with base64 data. */
-const convert = (messages, file) => messages.map((m) => (typeof m.content === 'string' ? m : { ...m, content: m.content.map((p) => (p.type === 'file' ? file(p) : file({ ...p, type: 'text' }))) }));
-const forClaude = (p) => (p.type === 'text' ? p : { type: p.media === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: p.media, data: p.data } });
+export const convert = (messages, file) => messages.map((m) => (typeof m.content === 'string' ? m : { ...m, content: m.content.map((p) => (p.type === 'file' ? file(p) : file({ ...p, type: 'text' }))) }));
+export const forClaude = (p) => (p.type === 'text' ? p : { type: p.media === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: p.media, data: p.data } });
 const forChat = (p) => {
   if (p.type === 'text') return p;
   if (p.media === 'application/pdf') throw new Error('Scanned PDFs need Claude to read them. Connect Claude, or add a version with real text.');
@@ -397,6 +408,8 @@ async function runResponses(link, opts) {
   return converse(link, opts, convert(messages, forResponses), ask, (id, output) => ({ type: 'function_call_output', call_id: id, output }), (images) => ({ role: 'user', content: [{ type: 'input_text', text: SEEN }, ...images.map(forResponses)] }));
 }
 
+const claudeCode = (link, opts) => runClaudeCode(link, opts, (name, input) => useTool(opts.tools, name, input, opts.onStep));
+
 /**
  * Tries each connected provider in order. Moves on only when the failure is the provider's
  * (key, limit, outage), never when the boss pressed stop.
@@ -406,7 +419,7 @@ export async function run(links, job) {
   const opts = { onText() {}, onStep() {}, onUsage() {}, onLimits() {}, ...job };
   for (const [i, link] of links.entries()) {
     try {
-      const how = link.id === 'claude' ? runClaude : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;
+      const how = link.id === 'claude' ? runClaude : link.id === 'claudecode' ? claudeCode : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;
       return { result: await how(link, opts), via: link.name };
     } catch (err) {
       const why = explain(err, link.name);

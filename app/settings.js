@@ -77,7 +77,7 @@ function aiTab(go, openId) {
         p.onComputer ? h('p', { class: 'hint' }, 'Using the sign-in or key already set up on this computer.') : null,
         p.signIn ? h('div', { class: 'row' },
           h('button', { type: 'button', class: 'btn go', onclick: async (e) => { giveUp.hidden = false; await busy(e.target, 'Waiting for your browser…', () => desk.signIn({ id: p.id })); giveUp.hidden = true; } }, p.signedIn ? 'Sign in again' : p.signIn), giveUp) : null,
-        p.signInOnly ? null : h('div', { class: 'pair' },
+        p.signInOnly || p.program ? null : h('div', { class: 'pair' },
           field(p.keyless ? 'Key (if it needs one)' : p.signIn ? 'Or use an API key' : 'API key', key),
           p.id === 'claude' ? h('span') : field('Address', base)),
         p.keyUrl ? h('a', { href: p.keyUrl, target: '_blank', rel: 'noreferrer' }, `Get a key from ${p.name}`) : null,
@@ -111,10 +111,11 @@ function usageTab(go) {
   const table = (title, rows, name) => (Object.keys(rows).length ? h('div', { class: 'md' }, h('table', {},
     h('thead', {}, h('tr', {}, h('th', {}, title), h('th', {}, 'Requests'), h('th', {}, 'Tokens in'), h('th', {}, 'Tokens out'), h('th', {}, 'Cost'))),
     h('tbody', {}, Object.entries(rows).sort(([, a], [, b]) => b.input + b.output - a.input - a.output).slice(0, 12).map(([k, r]) => h('tr', {}, h('td', {}, name(k)), h('td', {}, String(r.requests)), h('td', {}, short(r.input)), h('td', {}, short(r.output)), h('td', {}, cost(r))))))) : null);
-  const plan = connected().find((p) => p.id === 'chatgpt');
+  const plans = connected().filter((p) => p.id === 'chatgpt' || p.program);
   const live = Object.entries(usage.limits ?? {}).flatMap(([id, l]) => {
     const name = providers.find((p) => p.id === id)?.name ?? id;
     if (id === 'openrouter') return l.limit ? [bar(l.limit - l.remaining, l.limit, `${name}: ${money(l.remaining)} of ${money(l.limit)} left on your key`)] : [h('p', {}, `${name}: ${money(l.spent ?? 0)} spent this month, no limit on your key`)];
+    if (l.week || l.session) return [['session', 'this session'], ['week', 'this week']].filter(([k]) => l[k]).map(([k, when]) => bar(100 - l[k].remaining, 100, `${name}: ${l[k].remaining}% of your plan left for ${when}, until ${new Date(l[k].reset).toLocaleString('en', { weekday: 'long', hour: 'numeric', minute: '2-digit' })}`));
     return [['requests', 'requests'], ['tokens', 'tokens']].filter(([k]) => l[k]).map(([k, unit]) => bar(l[k].limit - l[k].remaining, l[k].limit, `${name}: ${short(l[k].remaining)} of ${short(l[k].limit)} ${unit} left right now`));
   });
   return [
@@ -124,7 +125,7 @@ function usageTab(go) {
     total.unpriced ? h('p', { class: 'hint' }, `The price of ${short(total.unpriced)} tokens is not known, so they are not in the cost. Set a token limit to cover them.`) : null,
     h('div', { class: 'pair' }, field('Monthly limit in dollars', set('dollars', 1)), field('Monthly limit in tokens', set('tokens', 100000))),
     h('p', { class: 'hint' }, 'At the limit, no new work starts. A task that is already going is finished. Costs are an estimate from published prices; your provider’s bill is what counts.'),
-    plan ? h('p', {}, 'Using ChatGPT plan. ', h('a', { href: plan.usageUrl, target: '_blank', rel: 'noreferrer' }, 'Manage usage')) : null,
+    ...plans.map((p) => h('p', {}, p.program ? `Using your plan through ${p.name}. ` : `Using ${p.name} plan. `, h('a', { href: p.usageUrl, target: '_blank', rel: 'noreferrer' }, 'Manage usage'))),
     live.length ? h('h3', {}, 'What your providers allow') : null, ...live,
     table('Model', usage.models, (k) => { const [id, ...m] = k.split('/'); return `${modelName({ id: m.join('/') })}${id === 'claude' ? '' : `, ${providers.find((p) => p.id === id)?.name ?? id}`}`; }),
     table('Colleague', usage.people, (k) => k),

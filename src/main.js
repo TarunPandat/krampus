@@ -112,7 +112,7 @@ function linkFor(id, model) {
   model ||= saved?.model ?? p.models?.[0];
   const open = p.keyless ? !!saved : id === 'claude' && consoleSignIn();
   if (!model || !(key || open)) return null;
-  return { id, name: p.name, key, model, baseURL: saved?.baseURL || p.baseURL, free: id === 'ollama' };
+  return { id, name: p.name, key, model, baseURL: saved?.baseURL || p.baseURL, free: id === 'ollama', ...(p.program && { folder: at('claude code') }) };
 }
 
 /** The main AI first, then the backup. An agent with an AI of its own ("claude" or "claude:model") uses only that one. */
@@ -152,7 +152,7 @@ const connections = () => ({
     const saved = config.links[p.id] ?? {};
     const link = linkFor(p.id);
     return {
-      id: p.id, name: p.name, hint: p.hint, keyUrl: p.keyUrl, usageUrl: p.usageUrl, keyless: !!p.keyless, signIn: p.signIn, signInOnly: !!p.signInOnly,
+      id: p.id, name: p.name, hint: p.hint, keyUrl: p.keyUrl, usageUrl: p.usageUrl, keyless: !!p.keyless, signIn: p.signIn, signInOnly: !!p.signInOnly, program: !!p.program,
       models: saved.list ?? (p.models ?? []).map((id) => ({ id })), baseURL: saved.baseURL || p.baseURL, model: saved.model ?? p.models?.[0] ?? '', connected: !!link,
       signedIn: !!link && (!!saved.signedIn || (p.id === 'claude' && typeof link.key !== 'string')), onComputer: !!link && !p.keyless && !saved.signedIn && !secretOf(p.id),
       ready: !saved.off && (!!keyFor(p) || (p.id === 'claude' && consoleSignIn())), // connected apart from choosing a model
@@ -173,7 +173,7 @@ function connected(p, list, extra = {}) {
   const best = (re) => list.map((m) => m.id).filter((id) => re.test(id)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
   if (!saved.model && p.id === 'chatgpt') saved.model = list[0]?.id;
   if (!saved.model && p.id === 'openrouter') saved.model = best(/^anthropic\/claude-opus-[\d.]+$/);
-  if (!linkFor(config.main) && saved.model) config.main = p.id;
+  if (!linkFor(config.main) && linkFor(p.id)) config.main = p.id;
   else if (p.id !== config.main && !linkFor(config.backup)) config.backup = p.id;
   saveConfig();
   return connections();
@@ -213,7 +213,7 @@ const handlers = {
 
   async connect({ id, key, baseURL }) {
     const p = provider(id);
-    if (id !== 'claude') checkBaseURL(baseURL || p.baseURL);
+    if (id !== 'claude' && !p.program) checkBaseURL(baseURL || p.baseURL);
     key = key?.trim();
     const list = await check(p, key || keyFor(p), baseURL);
     if (key) keep(id, key);
@@ -507,5 +507,5 @@ app.on('second-instance', () => {
   if (main?.isMinimized()) main.restore();
   main?.focus();
 });
-app.on('before-quit', () => { browser?.closeAll(); services?.closeAll(); });
+app.on('before-quit', () => { for (const job of jobs.values()) job.abort.abort(); browser?.closeAll(); services?.closeAll(); }); // or their programs would go on without us
 app.on('window-all-closed', () => process.platform !== 'darwin' && app.quit());

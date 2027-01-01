@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { run, checkBaseURL, explain } from '../src/ai.js';
+import { run, checkBaseURL, explain, listModels } from '../src/ai.js';
 import { plan, settle, work } from '../src/brain.js';
 import { Workspace } from '../src/workspace.js';
 import { hands } from '../src/hands.js';
@@ -161,4 +161,40 @@ test('agents cannot leave the office folder, and keys only go to safe addresses'
   assert.deepEqual(await files.list(), ['a/b.txt']);
   assert.throws(() => checkBaseURL('http://example.com/v1'));
   assert.ok(checkBaseURL('http://localhost:11434/v1'));
+});
+
+test('Claude Code: runs the owner’s own program, lends it the tools behind a password, and explains what goes wrong', async (t) => {
+  const folder = path.join(await tmp(t), 'claude code');
+  const start = [process.execPath, path.join(import.meta.dirname, 'claudecode.js')];
+  const mine = { id: 'claudecode', name: 'Claude Code', model: 'sonnet', folder, start };
+  const say = (content, more) => run([mine], { system: 'You are Mei.', messages: [{ role: 'user', content }], ...more });
+  const why = async (content, more) => { try { await say(content, more); } catch (err) { return explain(err); } throw new Error('It should have failed.'); };
+
+  assert.equal((await listModels(mine)).length, 4);
+  process.env.ANTHROPIC_CONFIG_DIR = '/krampus/claude'; // what signing in to the Claude Console from Krampus does
+  t.after(() => delete process.env.ANTHROPIC_CONFIG_DIR);
+  assert.deepEqual(JSON.parse((await say('hello', { effort: 'low', search: true })).result), { system: 'You are Mei.', effort: 'low', tools: 'WebSearch', console: null, folder: true });
+  assert.deepEqual((await say('plan it', { schema: { type: 'object' } })).result, { asked: { type: 'object' } });
+
+  let text = '';
+  const used = [];
+  const steps = [];
+  const desk = { name: 'desk', description: 'd', schema: { type: 'object', properties: { who: { type: 'string' } }, required: ['who'] }, step: (i) => `Looking for ${i.who}`, run: async () => ({ text: 'Desk 4', images: [{ media: 'image/png', data: 'AA==' }] }) };
+  const { result } = await say('where is Omar?', { tools: [desk], onText: (d, reset) => { text = reset ? d : text + d; }, onUsage: (u) => used.push(u), onStep: (s) => steps.push(s) });
+  const { strange, good, bad } = JSON.parse(result);
+  assert.equal(strange, 401);
+  assert.deepEqual(good.content, [{ type: 'text', text: 'Desk 4' }, { type: 'image', data: 'AA==', mimeType: 'image/png' }]);
+  assert.ok(bad.isError && /who/.test(bad.content[0].text));
+  assert.equal(text, result); // what was said before the tools is gone
+  assert.deepEqual(steps, ['Looking for Omar']);
+  assert.deepEqual(used[1], { provider: 'claudecode', model: 'claude-sonnet-5-6', input: 100, output: 5, cost: null, plan: true });
+
+  assert.match((await why('limit')).message, /resets 3pm/);
+  assert.match((await why('signed out')).message, /Open a terminal/);
+  assert.match((await why('no tools', { tools: [desk] })).message, /organization/);
+  assert.ok((await why('limit')).canSwitch);
+  const stopping = new AbortController();
+  setTimeout(() => stopping.abort(), 300);
+  assert.ok((await why('wait', { signal: stopping.signal })).stopped);
+  assert.deepEqual(await fs.readdir(folder), []);
 });

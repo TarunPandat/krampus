@@ -69,6 +69,7 @@ Open Settings, then AI. Claude is the main AI by default. Pick a second service 
 | Service | Sign in through the browser | API key |
 |---|---|---|
 | Claude | Yes, with a Claude Console account | Yes |
+| Claude plan, through your own Claude Code | In Claude Code | |
 | ChatGPT Plus or Pro | Yes, uses your plan | |
 | OpenAI | | Yes |
 | OpenRouter (Claude, OpenAI, Qwen, Gemini and more) | Yes | Yes |
@@ -77,17 +78,19 @@ Open Settings, then AI. Claude is the main AI by default. Pick a second service 
 | Ollama, on your own computer | Not needed | Not needed |
 | Anything that speaks the OpenAI chat format | | Yes |
 
-Anthropic does not allow other apps to use a Claude.ai Pro or Max plan, so Krampus does not offer it. Max and Team plans include monthly Console credits, which you can claim on claude.ai under Settings, Billing. The sign-in button opens your browser at the Claude Console. The first time, it also fetches Anthropic's small open-source sign-in program and checks that it is the published one. You can also set things up in a terminal before starting the app:
+**To use your Claude plan**, install [Claude Code](https://claude.com/claude-code), sign in there, and press Connect under Claude Code in the settings. Krampus then runs the Claude Code on your computer for every answer. It does not change Claude Code, never sees your sign-in, and leaves your own hooks, skills and CLAUDE.md files out of the office. Your team and your own Claude Code share the limits of your plan, and a busy office can use them up; Settings, Usage shows what is left. If the plan belongs to your company, ask its admin first. Krampus is an independent project, not made or endorsed by Anthropic.
+
+**To use the Claude Console**, press Sign in with Claude Console, which bills for use. Max, Ultra and Team plans include monthly Console credits, which you can claim on claude.ai under Settings, Billing. The button opens your browser at the Claude Console. The first time, it also fetches Anthropic's small open-source sign-in program and checks that it is the published one. You can also set things up in a terminal before starting the app:
 
 ```bash
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
-Claude Opus 5.6 is the default model. It needs an account with 30-day data retention. If it declines a request for safety reasons, Anthropic's own fallback model answers instead.
+With the Console, Claude Opus 5.6 is the default model. It needs an account with 30-day data retention. If it declines a request for safety reasons, Anthropic's own fallback model answers instead.
 
 ChatGPT sign-in needs a personal Plus or Pro plan. With other plans OpenAI may answer `invalid_grant`.
 
-Every service except Ollama bills you for what your agents use. Agents talk to each other, so one request from you can become several, and a company with goals works while you do something else. Set a monthly limit under Settings, Usage.
+Every service except Ollama bills you for what your agents use, or counts it towards your plan. Agents talk to each other, so one request from you can become several, and a company with goals works while you do something else. Set a monthly limit under Settings, Usage.
 
 ## Connect services
 
@@ -128,7 +131,7 @@ No build step: the window loads plain ES modules.
 | Where | What |
 |---|---|
 | `src/main.js` | Window, saved data, the calls the page may make |
-| `src/ai.js`, `src/brain.js` | Talking to AI services, and what each agent knows and can do |
+| `src/ai.js`, `src/claudecode.js`, `src/brain.js` | Talking to AI services, running your Claude Code, and what each agent knows and can do |
 | `src/library.js`, `src/usage.js`, `src/signin.js` | Documents, cost and limits, browser sign-ins |
 | `src/rules.js` | What is critical, and who has to say yes |
 | `src/hands.js`, `src/workspace.js`, `src/shell.js`, `src/browser.js`, `src/screen.js` | Files, commands, the agents' browser, your screen |

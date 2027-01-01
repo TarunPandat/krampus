@@ -1,0 +1,162 @@
+// Lets agents think with the Claude Code installed on this computer, under the account its owner signed in to there.
+// Anthropic allows apps to run it on conditions (https://code.claude.com/docs/en/legal-and-compliance): the program stays
+// as published, every way of signing in to it keeps working, and everyone pays for their own use. So Krampus only starts
+// it, hands it the office's tools, and never looks at the sign-in.
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { json } from 'node:stream/consumers';
+import { MAX_TURNS, TOO_MANY, claudeCost, convert, forClaude } from './ai.js';
+import { end, shellPath } from './shell.js';
+
+const win = process.platform === 'win32';
+const born = { ...process.env }; // as the computer gave it. Krampus points ANTHROPIC_CONFIG_DIR at its own sign-in later, which is not Claude Code's business
+const surroundings = async (extra) => ({ ...born, PATH: await shellPath(), ...extra });
+
+/** Something only the boss can put right, in words for them. A backup may take over. */
+const plain = (message) => Object.assign(new Error(message), { plain: true });
+const SIGN_IN = 'Claude Code is not signed in. Open a terminal, type claude, sign in there, then try again.';
+const TROUBLE = { // the rest Claude Code explains well enough itself, such as when a plan's limit resets
+  authentication_failed: SIGN_IN,
+  model_not_found: 'Your Claude account does not have that model. Pick another under Settings, AI.',
+  overloaded: 'Claude is overloaded right now. Try again soon.',
+  server_error: 'Claude is down right now. Try again soon.',
+};
+
+/** Windows cannot start npm's claude.cmd without a shell, so the program behind it is used. */
+async function find() {
+  const names = win ? ['claude.exe', 'node_modules/@anthropic-ai/claude-code/bin/claude.exe'] : ['claude'];
+  const folders = [...(await shellPath()).split(path.delimiter), path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.claude', 'local')];
+  for (const folder of folders.filter(path.isAbsolute)) {
+    for (const name of names) if (await stat(path.join(folder, name)).then((s) => s.isFile(), () => false)) return path.join(folder, name);
+  }
+  throw plain('Claude Code is not installed on this computer. Get it at claude.com/claude-code, sign in there, then try again.');
+}
+const program = async (link) => link.start ?? [await find()]; // tests start something else
+
+/** Is it there, and has its owner signed in? */
+export async function checkClaudeCode(link) {
+  const [file, ...first] = await program(link);
+  const env = await surroundings();
+  const said = await new Promise((done) => { execFile(file, [...first, 'auth', 'status', '--json'], { env, timeout: 20_000, windowsHide: true }, (_err, out) => done(out)); });
+  let status;
+  try { status = JSON.parse(said); } catch { throw plain('Claude Code did not answer. Run “claude update” in a terminal, then try again.'); }
+  if (!status.loggedIn) throw plain(SIGN_IN);
+}
+
+/** Offers one job's tools to one Claude Code: a small MCP server, on this computer only, with a password for the occasion. */
+async function offer(tools, use) {
+  const password = randomUUID();
+  const answers = {
+    initialize: ({ protocolVersion }) => ({ protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'krampus', version: '1' } }),
+    'tools/list': () => ({ tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.schema, _meta: { 'anthropic/maxResultSizeChars': 100_000 } })) }),
+    async 'tools/call'({ name, arguments: input }) {
+      const { text, images = [], error } = await use(name, input ?? {});
+      return { content: [{ type: 'text', text }, ...images.map((p) => ({ type: 'image', data: p.data, mimeType: p.media }))], ...(error && { isError: true }) };
+    },
+  };
+  const server = http.createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${password}`) return res.writeHead(401).end();
+    if (req.method !== 'POST') return res.writeHead(405).end();
+    try {
+      const { id, method, params } = await json(req);
+      if (id === undefined) return res.writeHead(202).end();
+      const answer = Object.hasOwn(answers, method) ? { result: await answers[method](params ?? {}) } : { error: { code: -32601, message: 'Unknown method' } };
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, ...answer }));
+    } catch { return res.writeHead(500).end(); } // nonsense, or the job was stopped meanwhile
+  });
+  await new Promise((done, fail) => { server.on('error', fail).listen(0, '127.0.0.1', done); });
+  return { password, address: `http://127.0.0.1:${server.address().port}/`, close: () => { server.close(); server.closeAllConnections(); } };
+}
+
+/** It takes one message, so what was said before goes in front. The lead also keeps a message that starts with / from being taken for a command. */
+function prompt(messages) {
+  const before = messages.slice(0, -1).map((m) => (m.role === 'assistant' ? `<you>\n${m.content}\n</you>` : `<them>\n${m.content}\n</them>`)).join('\n');
+  const [{ content }] = convert(messages.slice(-1), forClaude);
+  const lead = { type: 'text', text: before ? `What was said before:\n\n${before}\n\nAnswer what comes now:` : 'Answer this:' };
+  return { type: 'user', message: { role: 'user', content: [lead, ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content)] } };
+}
+
+const DAY = 86_400_000;
+/** use(name, input) runs one of the tools. link.folder is an empty folder to work in. */
+export async function runClaudeCode(link, { system, messages, tools = [], search, schema, effort = 'medium', signal, onText, onStep, onUsage, onLimits }, use) {
+  const [file, ...first] = await program(link);
+  await mkdir(link.folder, { recursive: true, mode: 0o700 });
+  const rules = path.join(link.folder, `${randomUUID()}.txt`); // too long for a command line on Windows
+  const desk = tools.length ? await offer(tools, use) : null;
+  let child;
+  const stop = () => end(child);
+  try {
+    await writeFile(rules, system, { mode: 0o600 });
+    const env = await surroundings({
+      KRAMPUS_PASSWORD: desk?.password ?? '',
+      ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0', // all tools at once, and wait for slow ones: the boss may take a while to answer
+      CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', // or @name in a text would fetch that file
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    });
+    signal?.throwIfAborted();
+    child = spawn(file, [
+      ...first, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--no-session-persistence',
+      '--model', link.model, '--effort', link.effort ?? effort, '--max-turns', String(MAX_TURNS), '--system-prompt-file', rules,
+      // Of its own tools only the web search. Commands and files go through Krampus, which asks the boss when it should.
+      '--tools', search ? 'WebSearch' : '', '--allowedTools', 'mcp__krampus,WebSearch', '--permission-mode', 'dontAsk',
+      // The owner's settings stay, since a sign-in can live there. Their hooks, skills and other services do not belong in the office.
+      '--setting-sources', 'user', '--settings', '{"disableAllHooks":true}', '--disable-slash-commands', '--strict-mcp-config',
+      ...(desk ? ['--mcp-config', JSON.stringify({ mcpServers: { krampus: { type: 'http', url: desk.address, headers: { Authorization: 'Bearer ${KRAMPUS_PASSWORD}' }, timeout: DAY } } })] : []),
+      ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
+    ], { cwd: link.folder, env, detached: !win, windowsHide: true });
+    signal?.addEventListener('abort', stop, { once: true });
+    let complaint = '';
+    child.stderr.setEncoding('utf8').on('data', (d) => { complaint = (complaint + d).slice(-1000); });
+    const gone = new Promise((done) => { child.on('close', done).on('error', (err) => { complaint = err.message; done(); }); });
+    child.stdin.on('error', () => {}); // it ended early, which shows below
+    child.stdin.end(`${JSON.stringify(prompt(messages))}\n`);
+
+    let result;
+    let code;
+    let model = link.model;
+    let plan = false;
+    let turns = 0;
+    for await (const line of readline.createInterface({ input: child.stdout })) {
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (e.type === 'system' && e.subtype === 'init') {
+        plan = e.apiKeySource === 'none'; // ponytail: also true for Amazon and Google accounts, whose cost then shows as covered
+        const state = e.mcp_servers?.find((s) => s.name === 'krampus')?.status;
+        if (desk && !['connected', 'pending'].includes(state)) throw plain('Claude Code could not use the office’s tools. Your organization’s Claude Code settings may not allow it.');
+      } else if (e.type === 'stream_event') {
+        const { type, message, content_block: block, delta, usage: u } = e.event;
+        if (type === 'message_start') {
+          model = message.model ?? model;
+          if (turns++) onText('', true);
+        }
+        if (type === 'content_block_start' && block.name === 'WebSearch') onStep('Searching the web');
+        if (type === 'content_block_delta' && delta.type === 'text_delta' && !schema) onText(delta.text);
+        if (type === 'message_delta' && u) onUsage({ provider: link.id, model, input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), output: u.output_tokens ?? 0, ...(plan ? { cost: null, plan } : { cost: claudeCost(model, u) }) });
+      } else if (e.type === 'rate_limit_event') {
+        const left = (w) => w && { limit: 100, remaining: Math.round(100 - w.utilization * 100), reset: w.resetsAt * 1000 };
+        const w = e.rate_limit_info?.unifiedWindows;
+        if (w) onLimits(link.id, { session: left(w.five_hour), week: left(w.seven_day), at: Date.now() });
+      } else if (e.type === 'assistant') code = e.error ?? code;
+      else if (e.type === 'result') result = e;
+    }
+    await gone;
+    signal?.throwIfAborted();
+    if (!result) throw plain(/unknown option/.test(complaint) ? 'Your Claude Code is too old for Krampus. Run “claude update” in a terminal, then try again.' : `Claude Code stopped before finishing. ${complaint.trim()}`.trim());
+    if (result.subtype === 'error_max_turns') throw new Error(TOO_MANY);
+    if (result.is_error) throw plain(TROUBLE[code] ?? `Claude Code: ${result.result || result.errors?.join(' ') || 'something went wrong. Try again.'}`);
+    if (result.stop_reason === 'refusal') throw new Error('Claude declined this request. Try wording it differently.');
+    if (schema && !result.structured_output) throw new Error('Claude could not produce a usable plan. Try again.');
+    if (!schema && !result.result?.trim()) throw new Error('Claude sent back an empty answer. Try again.');
+    return schema ? result.structured_output : result.result;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    if (child?.pid) end(child);
+    desk?.close();
+    await rm(rules, { force: true });
+  }
+}

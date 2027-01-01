@@ -1,0 +1,43 @@
+// Stands in for Claude Code in the tests: same options, same lines of JSON, no AI. It does what the message says.
+import { existsSync, readFileSync } from 'node:fs';
+import { text } from 'node:stream/consumers';
+
+const args = process.argv.slice(2);
+const after = (name) => args[args.indexOf(name) + 1];
+const print = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+
+if (args[0] === 'auth') print({ loggedIn: !process.env.SIGNED_OUT });
+else if (args[0] === '-p') { // node --test also starts this file by itself
+  const [, { text: said }] = JSON.parse(await text(process.stdin)).message.content;
+  const desk = args.includes('--mcp-config') && JSON.parse(after('--mcp-config')).mcpServers.krampus;
+  const ask = async (method, params, password = process.env.KRAMPUS_PASSWORD) => {
+    const res = await fetch(desk.url, { method: 'POST', headers: { authorization: desk.headers.Authorization.replace('${KRAMPUS_PASSWORD}', password) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    return res.ok ? (await res.json()).result : res.status;
+  };
+  const event = (e) => print({ type: 'stream_event', event: e });
+  const turn = (words) => {
+    event({ type: 'message_start', message: { model: 'claude-sonnet-5-6' } });
+    event({ type: 'content_block_delta', delta: { type: 'text_delta', text: words } });
+    event({ type: 'message_delta', delta: {}, usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 5 } });
+  };
+  const finish = (o) => print({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', result: '', ...o });
+  print({ type: 'system', subtype: 'init', apiKeySource: 'none', mcp_servers: desk && said !== 'no tools' ? [{ name: 'krampus', status: 'connected' }] : [] });
+  if (said === 'limit') {
+    print({ type: 'assistant', error: 'rate_limit', message: {} });
+    finish({ is_error: true, result: 'You’ve hit your session limit, resets 3pm' });
+  } else if (said === 'signed out') {
+    print({ type: 'assistant', error: 'authentication_failed', message: {} });
+    finish({ is_error: true, result: 'Please run /login' });
+  } else if (said === 'wait') setInterval(() => {}, 1000);
+  else if (desk) {
+    turn('Let me look.');
+    const strange = await ask('tools/list', {}, 'guess');
+    const { tools } = await ask('tools/list');
+    const good = await ask('tools/call', { name: tools[0].name, arguments: { who: 'Omar' } });
+    const bad = await ask('tools/call', { name: tools[0].name, arguments: {} });
+    const words = JSON.stringify({ strange, good, bad });
+    turn(words);
+    finish({ result: words });
+  } else if (args.includes('--json-schema')) finish({ structured_output: { asked: JSON.parse(after('--json-schema')) } });
+  else finish({ result: JSON.stringify({ system: readFileSync(after('--system-prompt-file'), 'utf8'), effort: after('--effort'), tools: after('--tools'), console: process.env.ANTHROPIC_CONFIG_DIR ?? null, folder: existsSync(after('--system-prompt-file')) }) });
+}
