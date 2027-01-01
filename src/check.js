@@ -62,7 +62,7 @@ export async function check({ page, files, browser }) {
   const github = process.env.GITHUB_ACTIONS; // there, failures also go on the summary page, which everyone can read
   let bad = 0;
   let now;
-  setTimeout(() => { console.log(`FAILED  ${now}: still not done after two minutes`); if (github) console.log(`::error title=${process.platform}: ${now}::still not done after two minutes`); app.exit(1); }, 110_000);
+  setTimeout(() => { console.log(`FAILED  ${now}: still not done after four minutes`); if (github) console.log(`::error title=${process.platform}: ${now}::still not done after four minutes`); app.exit(1); }, 230_000); // computers without a graphics card, such as the Windows ones at GitHub, may need two
   for (const [name, step] of Object.entries(steps)) {
     now = name;
     const start = Date.now();

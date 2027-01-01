@@ -188,7 +188,9 @@ test('Claude Code: runs the owner’s own program, lends it the tools behind a p
   assert.equal((await listModels(mine)).length, 4);
   process.env.ANTHROPIC_CONFIG_DIR = '/krampus/claude'; // what signing in to the Claude Console from Krampus does
   t.after(() => delete process.env.ANTHROPIC_CONFIG_DIR);
-  assert.deepEqual(JSON.parse((await say('hello', { effort: 'low', search: true })).result), { system: 'You are Mei.', effort: 'low', tools: 'WebSearch', console: null, folder: true });
+  const { system, ...got } = JSON.parse((await say('hello', { effort: 'low', search: true })).result);
+  assert.match(system, /^You are Mei\.\n\n.*scratchpad folder, do not use it/);
+  assert.deepEqual(got, { effort: 'low', tools: 'WebSearch', console: null, folder: true });
   assert.deepEqual((await say('plan it', { schema: { type: 'object' } })).result, { asked: { type: 'object' } });
 
   let text = '';

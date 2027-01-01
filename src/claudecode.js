@@ -82,6 +82,8 @@ function prompt(messages) {
 }
 
 const DAY = 86_400_000;
+// Claude Code offers a temporary folder of its own. To Krampus that is a place outside the office, so the boss would be asked about it.
+const NO_SCRATCHPAD = 'If you are told about a scratchpad folder, do not use it. Put temporary files in a folder called tmp inside your own folder, and use paths relative to your own folder in commands.';
 /** use(name, input) runs one of the tools. link.folder is an empty folder to work in. */
 export async function runClaudeCode(link, { system, messages, tools = [], search, schema, effort = 'medium', signal, onText, onStep, onUsage, onLimits }, use) {
   const [file, ...first] = await program(link);
@@ -91,7 +93,7 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
   let child;
   const stop = () => end(child);
   try {
-    await writeFile(rules, system, { mode: 0o600 });
+    await writeFile(rules, `${system}\n\n${NO_SCRATCHPAD}`, { mode: 0o600 });
     const env = await surroundings({
       KRAMPUS_PASSWORD: desk?.password ?? '',
       ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0', // all tools at once, and wait for slow ones: the boss may take a while to answer
