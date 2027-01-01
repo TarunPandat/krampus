@@ -169,10 +169,11 @@ test('ChatGPT plan: uses the Responses API, stores nothing, and carries tool res
   t.after(() => s.close());
   const used = [];
   const tools = [{ name: 'echo', description: '', schema: { type: 'object', required: ['text'] }, step: () => 'x', run: async (i) => i.text }];
-  const out = await run([{ id: 'chatgpt', name: 'ChatGPT', key: async () => 'fresh', model: 'g', baseURL: `http://127.0.0.1:${s.address().port}/v1` }], { system: 'S', messages: [{ role: 'user', content: 'x' }], tools, onUsage: (u) => used.push(u) });
+  const out = await run([{ id: 'chatgpt', name: 'ChatGPT', key: async () => 'fresh', model: 'g', effort: 'high', baseURL: `http://127.0.0.1:${s.address().port}/v1` }], { system: 'S', messages: [{ role: 'user', content: 'x' }], tools, onUsage: (u) => used.push(u) });
   assert.equal(out.result, 'fine');
   assert.deepEqual([seen[0].url, seen[0].key, seen[0].store, seen[0].stream, seen[0].instructions], ['/v1/responses', 'Bearer fresh', false, true, 'S']);
   assert.deepEqual(seen[1].input.at(-1), { type: 'function_call_output', call_id: 'c1', output: 'hi' });
+  assert.deepEqual(seen[0].reasoning, { effort: 'high' });
   assert.deepEqual(used[0], { provider: 'chatgpt', model: 'g', input: 7, output: 3, cost: null, plan: true });
 });
 

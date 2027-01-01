@@ -52,6 +52,7 @@ export const modelName = (m) => (m.name && m.name !== m.id ? m.name : /^claude-/
 export const money = (n) => `$${n < 10 ? n.toFixed(2) : Math.round(n).toLocaleString('en')}`;
 export const short = (n) => Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 
+export const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum' };
 export const LANGUAGES = { english: 'en', hindi: 'hi', spanish: 'es', french: 'fr', german: 'de', portuguese: 'pt', arabic: 'ar', bengali: 'bn', urdu: 'ur', tamil: 'ta', telugu: 'te', marathi: 'mr', chinese: 'zh', japanese: 'ja', russian: 'ru' };
 
 /** Who something is for: everyone, one department or one person. */
@@ -110,6 +111,8 @@ $('dialog').addEventListener('mousedown', (e) => { if (e.target === $('dialog') 
 export const cancel = (text = 'Cancel') => h('button', { type: 'button', class: 'btn', onclick: closeDialog }, text);
 /** A select made from { value: label }, with an extra first choice for "nothing set". */
 export const options = (choices, attrs, none) => h('select', attrs, none ? h('option', { value: '' }, none) : null, Object.entries(choices).map(([v, t]) => h('option', { value: v }, t)));
+/** A page outside the app, as a button. */
+export const webButton = (href, text) => h('a', { class: 'btn', href, target: '_blank', rel: 'noreferrer' }, text);
 export const field = (label, control, hint) => h('label', {}, label, control, hint ? h('small', {}, hint) : null);
 
 /** A form whose submit can throw a message for the boss. */

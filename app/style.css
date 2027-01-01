@@ -273,6 +273,6 @@ dialog.planner { width: calc(100vw - 48px); height: calc(100vh - 48px); max-widt
 .toast { padding: 10px 14px; border-radius: 8px; background: var(--ink); color: var(--paper); font-weight: 500; box-shadow: 0 8px 24px var(--shade); }
 
 @media (max-width: 1480px) { #strip nav span { display: none; } }
-@media (max-width: 1100px) { #dock { width: 320px; } }
+@media (max-width: 1100px) { #dock { width: 320px; } .roster select { max-width: 100px; } }
 @media (max-width: 760px) { .pair, .rule, .docs li { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .dots::after { animation: none; } }

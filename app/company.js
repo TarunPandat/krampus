@@ -27,6 +27,7 @@ function people(c, go, act) {
   for (const id of ticked) if (!team.some((a) => a.id === id)) ticked.delete(id);
   const into = (value, onchange, label, first) => h('select', { value, onchange, 'aria-label': label }, first, depts.map((d) => h('option', { value: d.name }, d.name)));
   const brain = (value, label, onchange) => { const s = c.brainSelect(value); s.setAttribute('aria-label', label); s.addEventListener('change', onchange); return s; };
+  const effort = (value, label, onchange) => { const s = c.effortSelect(value); s.setAttribute('aria-label', label); s.addEventListener('change', onchange); return s; };
   const chosen = () => team.filter((a) => ticked.has(a.id));
   const goodbye = (who) => confirmDialog(`Let ${who.length === 1 ? who[0].name : count(who.length, 'person', 'people')} go?`, 'Their chats are deleted and unfinished tasks stop. Finished work stays on the board.', 'Let go', () => who.forEach((a) => c.letGo(a.id)), go);
 
@@ -35,8 +36,12 @@ function people(c, go, act) {
   const ai = brain('auto', 'AI for the chosen people', (e) => act(() => { chosen().forEach((a) => (a.brain = e.target.value)); c.changed(); }));
   ai.prepend(h('option', { value: '' }, 'Give them an AI…'));
   ai.value = '';
+  const hard = effort('', 'Effort for the chosen people', (e) => act(() => { chosen().forEach((a) => (a.effort = e.target.value === 'same' ? '' : e.target.value)); c.changed(); }));
+  hard.options[0].value = 'same';
+  hard.prepend(h('option', { value: '' }, 'Set their effort…'));
+  hard.value = '';
   const bulk = h('div', { class: 'row bulk' }, said,
-    into('', (e) => act(() => chosen().forEach((a) => moveTo(c, a, e.target.value))), 'Move the chosen people', h('option', { value: '' }, 'Move them to…')), ai,
+    into('', (e) => act(() => chosen().forEach((a) => moveTo(c, a, e.target.value))), 'Move the chosen people', h('option', { value: '' }, 'Move them to…')), ai, hard,
     h('button', { type: 'button', class: 'btn bad', onclick: () => goodbye(chosen()) }, 'Let them go'));
 
   const place = (a) => depts.findIndex((d) => d.name === a.dept);
@@ -47,6 +52,7 @@ function people(c, go, act) {
       h('td', {}, h('b', {}, a.name), h('small', {}, a.role + (a.lead ? ', lead' : ''))),
       h('td', {}, into(a.dept, (e) => act(() => moveTo(c, a, e.target.value)), `Department of ${a.name}`)),
       h('td', {}, brain(a.brain ?? 'auto', `AI for ${a.name}`, (e) => act(() => { a.brain = e.target.value; c.changed(); }))),
+      h('td', {}, effort(a.effort, `Effort of ${a.name}`, (e) => act(() => { a.effort = e.target.value; c.changed(); }))),
       h('td', {}, h('span', { class: 'pill', 'data-pill': a.id })),
       h('td', { class: 'ends' },
         h('button', { type: 'button', class: 'btn', 'aria-label': `Talk to ${a.name}`, onclick: () => c.talk(a) }, 'Talk'),
@@ -77,7 +83,7 @@ function people(c, go, act) {
     h('div', { class: 'row head' }, find, h('button', { type: 'button', class: 'btn go', onclick: () => c.hire(go) }, 'Hire someone')),
     bulk,
     team.length ? h('table', { class: 'roster' },
-      h('thead', {}, h('tr', {}, h('th', {}, all), ['Name', 'Department', 'AI', 'Now', ''].map((t) => h('th', {}, t)))),
+      h('thead', {}, h('tr', {}, h('th', {}, all), ['Name', 'Department', 'AI', 'Effort', 'Now', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.map((r) => r.row))) : h('p', { class: 'empty' }, 'Nobody works here yet. Hire your first colleague.'),
     none,
   ];

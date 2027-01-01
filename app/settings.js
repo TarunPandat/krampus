@@ -1,5 +1,5 @@
 // Settings: which AI does the work, what it costs, how everything looks, and what it is called.
-import { LANGUAGES, cancel, configure, connected, desk, field, h, modelName, money, openDialog, options, setSettings, short, store, toast } from './ui.js';
+import { EFFORTS, LANGUAGES, cancel, configure, connected, desk, field, h, modelName, money, openDialog, options, setSettings, short, store, toast, webButton } from './ui.js';
 import { HAIR, SKINS } from './human.js';
 import { connectionsTab, skillsTab, toolsTab } from './tools.js';
 
@@ -88,11 +88,13 @@ function aiTab(go, openId) {
         p.connected ? h('div', { class: 'row' },
           s.main === p.id ? null : h('button', { type: 'button', class: 'btn', onclick: async () => { await configure({ main: p.id, ...(s.backup === p.id && { backup: s.main }) }); redraw(p.id); } }, 'Use as main AI'),
           s.main === p.id ? null : h('button', { type: 'button', class: 'btn', onclick: async () => { await configure({ backup: s.backup === p.id ? '' : p.id }); redraw(p.id); } }, s.backup === p.id ? 'Stop using as backup' : 'Use as backup'),
-          p.usageUrl ? h('a', { class: 'btn', href: p.usageUrl, target: '_blank', rel: 'noreferrer' }, 'Manage usage') : null,
+          p.usageUrl ? webButton(p.usageUrl, 'Manage usage') : null,
           h('button', { type: 'button', class: 'btn bad', onclick: async () => { setSettings(await desk.disconnect({ id: p.id })); redraw(p.id); } }, p.signedIn ? 'Sign out' : 'Disconnect')) : null));
   };
   return [
     h('p', { class: 'hint' }, 'Your main AI does the work. If it cannot answer, the backup takes over. Any colleague can also have an AI of their own. Keys and sign-ins are encrypted on this computer and sent only to the service they belong to, which bills you for use.'),
+    field('Effort', options(EFFORTS, { value: s.effort, onchange: (e) => configure({ effort: e.target.value }) }, 'Automatic: light in chats, harder at work'),
+      'How hard everyone thinks before answering. More effort gives better work, but takes longer and uses more. Any colleague can have their own. A model that does not know a level uses a lower one, or its own.'),
     h('div', {}, s.providers.map(row)),
   ];
 }

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PROVIDERS, checkBaseURL, explain, listModels, Stopped } from './ai.js';
+import { EFFORTS, PROVIDERS, checkBaseURL, explain, listModels, Stopped } from './ai.js';
 import * as brain from './brain.js';
 import { Browser } from './browser.js';
 import * as demo from './demo.js';
@@ -62,7 +62,7 @@ let skills;
 let services;
 let browser;
 let main; // the office window
-const CHOICES = ['main', 'backup', 'limit', 'boss', 'speak', 'language', 'look', 'auto', 'hiring', 'maxPeople', 'maxTasks']; // what the page may set
+const CHOICES = ['main', 'backup', 'effort', 'limit', 'boss', 'speak', 'language', 'look', 'auto', 'hiring', 'maxPeople', 'maxTasks']; // what the page may set
 const saveConfig = () => writeJSON('config.json', config);
 
 // ---------- keys and sign-ins ----------
@@ -283,7 +283,7 @@ const handlers = {
   },
 
   /** Runs one piece of thinking. Progress goes out as events; parent is the job that asked for it. */
-  async job({ id, kind, brain: who, parent, ...data }, sender) {
+  async job({ id, kind, brain: who, effort, parent, ...data }, sender) {
     if (!['plan', 'chat', 'work', 'advise', 'assign', 'settle'].includes(kind)) throw new Error('Unknown request.');
     const job = { abort: new AbortController(), waiting: new Map() };
     const above = jobs.get(parent)?.abort.signal;
@@ -292,7 +292,8 @@ const handlers = {
     jobs.set(id, job);
     let name;
     try {
-      const links = linksFor(who);
+      const hard = [effort, config.effort].find((x) => EFFORTS.includes(x)); // their own, or everyone's. Neither: each kind of work has its own
+      const links = linksFor(who).map((l) => ({ ...l, effort: hard }));
       name = links[0]?.name;
       const over = links.length && usage.over(config.limit);
       if (over) return { error: over };
@@ -322,8 +323,8 @@ const handlers = {
       };
       return await (links.length ? brain[kind](links, all) : demo[kind](all));
     } catch (err) {
-      const { message, stopped } = explain(err, name);
-      return job.over ? { error: job.over } : { error: message, stopped };
+      const { message, stopped, link } = explain(err, name);
+      return job.over ? { error: job.over } : { error: message, stopped, link };
     } finally {
       jobs.delete(id);
     }
@@ -476,7 +477,7 @@ function openWindow() {
 app.whenReady().then(async () => {
   if (!app.isPackaged) app.dock?.setIcon(ICON); // or npm start shows the Electron icon
   mkdirSync(app.getPath('userData'), { recursive: true });
-  config = { links: {}, main: 'claude', backup: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, rules: {}, words: '', folders: [], services: [], ...readJSON('config.json', {}) };
+  config = { links: {}, main: 'claude', backup: '', effort: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, rules: {}, words: '', folders: [], services: [], ...readJSON('config.json', {}) };
   useOwnClaude();
   skills = new Skills(path.join(realpathSync(app.getPath('userData')), 'skills'), readJSON('skills.json', []), (index) => writeJSON('skills.json', index));
   const own = realpathSync(app.getPath('userData')); // rules and sign-ins live here, so agents never get in, except to read skills

@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { run, checkBaseURL } from '../src/ai.js';
+import { run, checkBaseURL, explain } from '../src/ai.js';
 import { plan, settle, work } from '../src/brain.js';
 import { Workspace } from '../src/workspace.js';
 import { hands } from '../src/hands.js';
@@ -105,9 +105,44 @@ test('OpenAI-style: tool calls split over chunks are joined, and bad ones are re
     ? [call(0, 'a', 'echo', '{"te'), call(0, undefined, undefined, 'xt":"hi"}'), call(1, 'b', 'echo', '{"text":'), { choices: [{ delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]']
     : [{ choices: [{ delta: { content: 'fine' }, finish_reason: 'stop' }] }, '[DONE]']));
   const tools = [{ name: 'echo', description: '', schema: { type: 'object', required: ['text'] }, step: () => 'x', run: async (i) => i.text }];
-  const out = await run([{ id: 'openai', name: 'OpenAI', key: 'k', model: 'm', baseURL: s.url }], { system: '', messages: [], tools });
+  const out = await run([{ id: 'custom', name: 'Other', key: 'k', model: 'm', baseURL: s.url }], { system: '', messages: [], tools });
   assert.equal(out.result, 'fine');
   assert.deepEqual(s.seen[1].messages.slice(-2).map((m) => m.content), ['hi', 'Error: Missing or invalid: everything (not valid JSON)']);
+});
+
+test('effort: the chosen level is sent, and a model that does not know it gets a lower one or none', async (t) => {
+  const turnedDown = (res, message) => { res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } })); };
+  const job = { system: '', messages: [{ role: 'user', content: 'x' }], effort: 'low' };
+  const level = (r) => r.output_config?.effort ?? r.reasoning_effort;
+
+  const c = await server(t, (res, n, r) => (level(r) === 'max' ? turnedDown(res, 'This model does not support effort level max.') : sse(res, claudeReply([{ type: 'text', text: 'Hi' }], 'end_turn'), true)));
+  process.env.ANTHROPIC_BASE_URL = c.url;
+  t.after(() => delete process.env.ANTHROPIC_BASE_URL);
+  await run([claude], job);
+  await run([{ ...claude, effort: 'max' }], job);
+  assert.deepEqual(c.seen.map(level), ['low', 'max', 'xhigh']);
+
+  const o = await server(t, (res, n, r) => (level(r) ? turnedDown(res, '"m" does not support thinking') : sse(res, [{ choices: [{ delta: { content: 'fine' }, finish_reason: 'stop' }] }, '[DONE]'])));
+  await run([{ id: 'ollama', name: 'Ollama', model: 'm', baseURL: o.url, effort: 'xhigh' }], job);
+  assert.deepEqual(o.seen.map(level), ['xhigh', 'high', undefined]);
+});
+
+test('no credit: says so in plain words, points to the billing page and lets a backup take over', async (t) => {
+  const claudeSays = explain({ status: 400, message: '400 Your credit balance is too low to access the Anthropic API.' }, 'Claude');
+  assert.match(claudeSays.message, /no credit left/);
+  assert.deepEqual([claudeSays.link, claudeSays.canSwitch], ['https://platform.claude.com/spending/billing', true]);
+  assert.match(explain({ status: 429, code: 'credit_balance_exhausted' }, 'OpenAI').link, /^https:\/\/platform\.openai\.com\/.*billing/);
+  assert.match(explain({ status: 402 }, 'OpenRouter').link, /credits$/);
+  const busy = explain({ status: 429, code: 'rate_limit_exceeded' }, 'OpenAI');
+  assert.match(busy.message, /limit/);
+  assert.equal(busy.link, undefined);
+
+  // When the backup has none either, the page is the backup's.
+  const s = await server(t, (res) => { res.writeHead(402, { 'content-type': 'application/json' }); res.end('{"error":{"message":"Insufficient credits"}}'); });
+  process.env.ANTHROPIC_BASE_URL = s.url;
+  t.after(() => delete process.env.ANTHROPIC_BASE_URL);
+  const both = [claude, { id: 'openrouter', name: 'OpenRouter', key: 'k', model: 'm', baseURL: s.url }];
+  await assert.rejects(run(both, { system: '', messages: [{ role: 'user', content: 'x' }] }), (err) => /openrouter/.test(explain(err, 'Claude').link));
 });
 
 test('stop is a stop: no backup is tried', async () => {

@@ -1,21 +1,22 @@
-// Talks to language models. Claude goes through the Anthropic SDK. Everyone else speaks the
-// OpenAI chat-completions dialect, except a ChatGPT plan, which allows only the Responses API.
+// Talks to language models. Claude goes through the Anthropic SDK and OpenAI through its Responses API:
+// a ChatGPT plan allows nothing else, and newer models think and use tools together only there.
+// Everyone else speaks the OpenAI chat-completions dialect.
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 
 export const PROVIDERS = [
   {
     id: 'claude', name: 'Claude', env: 'ANTHROPIC_API_KEY', signIn: 'Sign in with Claude Console', keyUrl: 'https://platform.claude.com/settings/keys',
-    usageUrl: 'https://platform.claude.com/usage', models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'],
-    hint: 'Opens your browser at the Claude Console, which bills for use. The first time, Krampus also fetches Anthropic’s small sign-in helper (12 MB). Anthropic does not let other apps run on a Claude.ai plan, but Max and Team plans include monthly Console credits you can claim on claude.ai under Settings, Billing.',
+    usageUrl: 'https://platform.claude.com/usage', billingUrl: 'https://platform.claude.com/spending/billing', models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'],
+    hint: 'Opens your browser at the Claude Console, which bills for use. The first time, Krampus also fetches Anthropic’s small sign-in helper (12 MB). Anthropic does not let other apps run on a Claude.ai plan, but Max, Ultra and Team plans include monthly Console credits you can claim on claude.ai under Settings, Billing.',
   },
   {
     id: 'chatgpt', name: 'ChatGPT', signIn: 'Continue with ChatGPT', signInOnly: true, baseURL: 'https://api.openai.com/v1', usageUrl: 'https://chatgpt.com/settings/usage',
     hint: 'Uses your ChatGPT Plus or Pro plan. OpenAI allows this for open-source apps that run on your own computer, but not with Free, Go or work accounts.',
   },
-  { id: 'openai', name: 'OpenAI', env: 'OPENAI_API_KEY', baseURL: 'https://api.openai.com/v1', keyUrl: 'https://platform.openai.com/api-keys', usageUrl: 'https://platform.openai.com/usage' },
+  { id: 'openai', name: 'OpenAI', env: 'OPENAI_API_KEY', baseURL: 'https://api.openai.com/v1', keyUrl: 'https://platform.openai.com/api-keys', usageUrl: 'https://platform.openai.com/usage', billingUrl: 'https://platform.openai.com/settings/organization/billing/overview' },
   {
-    id: 'openrouter', name: 'OpenRouter', env: 'OPENROUTER_API_KEY', signIn: 'Sign in with OpenRouter', baseURL: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/settings/keys', usageUrl: 'https://openrouter.ai/activity',
+    id: 'openrouter', name: 'OpenRouter', env: 'OPENROUTER_API_KEY', signIn: 'Sign in with OpenRouter', baseURL: 'https://openrouter.ai/api/v1', keyUrl: 'https://openrouter.ai/settings/keys', usageUrl: 'https://openrouter.ai/activity', billingUrl: 'https://openrouter.ai/credits',
     hint: 'One sign-in for Claude, OpenAI, Qwen, Gemini, DeepSeek and hundreds more, paid from one OpenRouter balance.',
   },
   {
@@ -68,8 +69,11 @@ const PLAN_ERRORS = {
   subscription_sharing_usage_unavailable: 'ChatGPT could not check your plan just now. Try again soon.',
 };
 
-/** Plain words for the boss, and whether another provider could help. */
-export function explain(err, name = 'The AI') {
+const NO_CREDIT = ['insufficient_quota', 'credit_balance_exhausted', 'billing_not_active'];
+
+/** Plain words for the boss, whether another provider could help, and the page where it can be put right. */
+export function explain(err, asked = 'The AI') {
+  const name = err?.provider ?? asked; // a backup may have been the last to fail
   if (err instanceof Stopped || err?.name === 'AbortError' || err instanceof Anthropic.APIUserAbortError || err instanceof OpenAI.APIUserAbortError) {
     return { stopped: true, message: 'Stopped.' };
   }
@@ -77,7 +81,12 @@ export function explain(err, name = 'The AI') {
   const status = err?.status;
   if (PLAN_ERRORS[err?.code]) return say(PLAN_ERRORS[err.code]);
   if (status === 401 || status === 403) return say(`${name} did not accept the sign-in or key. Check it under Settings, AI.`);
-  if (status === 402) return say(`${name} needs billing set up before it can answer.`);
+  if (status === 402 || NO_CREDIT.includes(err?.code) || /credit balance is too low/i.test(err?.message)) {
+    const link = PROVIDERS.find((p) => p.name === name)?.billingUrl;
+    return { ...say(name === 'Claude'
+      ? 'Your Claude Console account has no credit left. Add some on its billing page. Max, Ultra and Team plans include credit every month: claim it on claude.ai under Settings, Billing.'
+      : `Your ${name} account has no credit left. Add some${link ? ' on its billing page' : ''}, or connect another AI.`), link };
+  }
   if (status === 404) return say(`${name} does not know that model. Pick another under Settings, AI.`);
   if (status === 429) return say(`${name} is at its rate or spending limit. Wait a little, or connect a backup.`);
   if (status >= 500) return say(`${name} is overloaded or down right now. Try again soon.`);
@@ -145,6 +154,11 @@ async function useTool(tools, name, input, onStep) {
     return { error: true, text: err.message };
   }
 }
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // how hard a model thinks
+// Not every model knows every level. When one is turned down, ask for less, and in the end leave it to the model.
+// ponytail: found out again for each job, remember it per model if those extra requests ever matter.
+const LOWER = { max: 'xhigh', xhigh: 'high' };
+const tooHard = (err, effort) => effort && err?.status === 400 && /effort|thinking level|support (thinking|reasoning)/i.test(`${err.param} ${err.message}`);
 const parseJSON = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
 // ponytail: JSON by instruction outside Claude, since many compatible services lack response_format json_schema.
 const jsonRules = (schema) => (schema ? `\n\nReply with one JSON object only, matching this JSON Schema:\n${JSON.stringify(schema)}` : '');
@@ -167,6 +181,7 @@ const forResponses = (p) => (p.type === 'text' ? { type: 'input_text', text: p.t
 // ---------- Claude ----------
 async function runClaude(link, { system, messages, tools = [], search, schema, effort = 'medium', signal, onText, onStep, onUsage, onLimits }) {
   const api = await client(link);
+  effort = link.effort ?? effort;
   const haiku = link.model.includes('haiku');
   const thread = convert(messages, forClaude);
   const sources = new Map();
@@ -180,7 +195,7 @@ async function runClaude(link, { system, messages, tools = [], search, schema, e
         system,
         messages: thread,
         cache_control: { type: 'ephemeral' },
-        output_config: { effort, ...(schema && { format: { type: 'json_schema', schema } }) },
+        output_config: { ...(effort && { effort }), ...(schema && { format: { type: 'json_schema', schema } }) },
         tools: [
           ...tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema, eager_input_streaming: true })),
           ...(search ? [{ type: 'web_search_20260318', name: 'web_search', max_uses: 6 }] : []),
@@ -199,6 +214,7 @@ async function runClaude(link, { system, messages, tools = [], search, schema, e
     try {
       msg = await stream.finalMessage();
     } catch (err) {
+      if (tooHard(err, effort)) { effort = LOWER[effort]; continue; }
       // Not an API error: a tool input that was not valid JSON, or a dropped stream. Try that turn once more.
       if (err instanceof Anthropic.APIError || signal?.aborted || retried) throw err;
       retried = true;
@@ -281,6 +297,7 @@ async function runCompatible(link, opts) {
   const { system, messages, tools = [], schema, signal, onText, onUsage, onLimits } = opts;
   const api = await client(link);
   let counted = true; // most services report usage when asked; a few reject the question
+  let { effort } = link;
   const ask = async (thread) => {
     const request = () => api.chat.completions.create(
       {
@@ -288,15 +305,18 @@ async function runCompatible(link, opts) {
         messages: thread,
         stream: true,
         ...(counted && { stream_options: { include_usage: true } }),
+        ...(effort && { reasoning_effort: effort }),
         ...(tools.length && { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })) }),
       },
       { signal },
     ).withResponse();
     let answer;
-    try { answer = await request(); } catch (err) {
-      if (err?.status !== 400 || !counted || !/stream_options/.test(err.message)) throw err;
-      counted = false;
-      answer = await request();
+    while (!answer) {
+      try { answer = await request(); } catch (err) {
+        if (tooHard(err, effort)) effort = LOWER[effort];
+        else if (err?.status === 400 && counted && /stream_options/.test(err.message)) counted = false;
+        else throw err;
+      }
     }
     onLimits(link.id, limitsFrom(answer.response.headers, 'x-ratelimit'));
     let text = '';
@@ -332,10 +352,11 @@ async function runCompatible(link, opts) {
   return converse(link, opts, [{ role: 'system', content: system + jsonRules(schema) }, ...convert(messages, forChat)], ask, (id, content) => ({ role: 'tool', tool_call_id: id, content }), (images) => ({ role: 'user', content: [{ type: 'text', text: SEEN }, ...images.map(forChat)] }));
 }
 
-/** A ChatGPT plan: Responses API only, streamed, nothing stored. */
+/** OpenAI, by key or with a ChatGPT plan: streamed, nothing stored. */
 async function runResponses(link, opts) {
-  const { system, messages, tools = [], schema, signal, onText, onUsage } = opts;
+  const { system, messages, tools = [], schema, signal, onText, onUsage, onLimits } = opts;
   let keepReasoning = true;
+  let { effort } = link;
   const ask = async (thread) => {
     const api = await client(link); // the sign-in may have been renewed since the last turn
     const request = () => api.responses.create(
@@ -343,24 +364,28 @@ async function runResponses(link, opts) {
         model: link.model, instructions: system + jsonRules(schema), store: false, stream: true,
         input: keepReasoning ? thread : thread.filter((x) => x.type !== 'reasoning'),
         ...(keepReasoning && { include: ['reasoning.encrypted_content'] }),
+        ...(effort && { reasoning: { effort } }),
         ...(tools.length && { tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.schema, strict: false })) }),
       },
       { signal },
-    );
-    let stream;
-    try { stream = await request(); } catch (err) {
-      if (err?.status !== 400 || !keepReasoning || !/include|reasoning/.test(`${err.param} ${err.message}`)) throw err;
-      keepReasoning = false;
-      stream = await request();
+    ).withResponse();
+    let answer;
+    while (!answer) {
+      try { answer = await request(); } catch (err) {
+        if (tooHard(err, effort)) effort = LOWER[effort];
+        else if (err?.status === 400 && keepReasoning && /include|reasoning|encrypted/i.test(`${err.param} ${err.message}`)) keepReasoning = false;
+        else throw err;
+      }
     }
-    for await (const e of stream) {
+    onLimits(link.id, limitsFrom(answer.response.headers, 'x-ratelimit'));
+    for await (const e of answer.data) {
       if (e.type === 'response.output_text.delta') onText(e.delta);
       if (e.type === 'error') throw Object.assign(new Error(e.message), { code: e.code });
       if (e.type === 'response.failed') throw Object.assign(new Error(e.response.error?.message ?? 'The answer failed.'), { code: e.response.error?.code });
       if (e.type === 'response.incomplete') throw new Error(e.response.incomplete_details?.reason === 'max_output_tokens' ? TOO_LONG : `${link.name} declined this request. Try wording it differently.`);
       if (e.type !== 'response.completed') continue;
       const { output, usage } = e.response;
-      if (usage) onUsage({ provider: link.id, model: link.model, input: usage.input_tokens, output: usage.output_tokens, cost: null, plan: true });
+      if (usage) onUsage({ provider: link.id, model: link.model, input: usage.input_tokens, output: usage.output_tokens, cost: null, ...(link.id === 'chatgpt' && { plan: true }) });
       return {
         text: output.filter((x) => x.type === 'message').flatMap((x) => x.content).map((c) => c.text ?? c.refusal ?? '').join(''),
         calls: output.filter((x) => x.type === 'function_call').map((x) => ({ id: x.call_id, name: x.name, args: x.arguments })),
@@ -381,12 +406,12 @@ export async function run(links, job) {
   const opts = { onText() {}, onStep() {}, onUsage() {}, onLimits() {}, ...job };
   for (const [i, link] of links.entries()) {
     try {
-      const how = link.id === 'claude' ? runClaude : link.id === 'chatgpt' ? runResponses : runCompatible;
+      const how = link.id === 'claude' ? runClaude : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;
       return { result: await how(link, opts), via: link.name };
     } catch (err) {
       const why = explain(err, link.name);
       const next = links[i + 1];
-      if (why.stopped || !why.canSwitch || !next || job.signal?.aborted) throw err;
+      if (why.stopped || !why.canSwitch || !next || job.signal?.aborted) throw Object.assign(err, { provider: link.name });
       opts.onText('', true);
       opts.onStep(`${why.message} Using ${next.name} instead.`);
     }

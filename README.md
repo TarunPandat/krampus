@@ -51,7 +51,7 @@ The app opens in demo mode with a full office, so you can look around before con
 - **Build your company.** Hire project managers, HR, accountants, developers, designers, marketers, office boys, peons or any job you can describe. The Company screen lists everyone: search, move, change their AI, or let people go, one by one or many at once. Open, rename and close departments and choose who leads them. When there are no desks left, the building grows.
 - **Design the office.** Under Layout, drag and resize departments, cabins, meeting rooms, toilets, the cafeteria and your own office. Choose floors, walls and furniture, or start from a ready-made plan. The editor tells you if someone would lose their desk.
 - **Teach them.** Put policies, documents, spreadsheets, pictures, audio and video in the Library. Agents follow the policies in everything they do and look up the rest. A document can be for everyone, one department or one person.
-- **Watch the cost.** See tokens and estimated dollars by model and by person, and set a monthly limit. Change the model at the top of the window at any time.
+- **Watch the cost.** See tokens and estimated dollars by model and by person, and set a monthly limit. Change the model, and how hard everyone thinks, at the top of the window at any time.
 - **Make it yours.** People or robots, five colour themes, your own accent colour, text size, and daylight, evening or night in the office.
 
 ![Talking to one person, who needs a yes before paying](docs/chat.png)
@@ -64,7 +64,7 @@ The pictures were made with scripted answers instead of a real AI.
 
 ## Connect an AI
 
-Open Settings, then AI. Claude is the main AI by default. Pick a second service as a backup, or give single colleagues their own.
+Open Settings, then AI. Claude is the main AI by default. Pick a second service as a backup, or give single colleagues their own. Effort works the same way: set it for everyone, or per person under Company.
 
 | Service | Sign in through the browser | API key |
 |---|---|---|

@@ -5,7 +5,7 @@ import { buildLayout, fromTemplate, hasDesks, roomName, withRoom } from './plan.
 import { ROLES, NAMES, FIRST_TEAM, isRunner, verdict } from './roles.js';
 import { markdown } from './markdown.js';
 import { listen, stopListening, isListening, speak } from './voice.js';
-import { $, ICON, LANGUAGES, cancel, closeDialog, configure, confirmDialog, connected, desk, field, h, mainAI, modelName, money, notify, openDialog, options, setSettings, sheet, short, store, toast } from './ui.js';
+import { $, EFFORTS, ICON, LANGUAGES, cancel, closeDialog, configure, confirmDialog, connected, desk, field, h, mainAI, modelName, money, notify, openDialog, options, setSettings, sheet, short, store, toast, webButton } from './ui.js';
 import { HAIR, SKINS } from './human.js';
 import { openCompany } from './company.js';
 import { applyLook, openSettings, refreshSettings } from './settings.js';
@@ -165,14 +165,14 @@ function giveRoom(dept, roomId) {
 }
 
 /** Adds someone to the company. Throws a message for the boss when there is no room. */
-function hire({ name, role, dept, brief, brain = 'auto', lead = false, hair = '', skin = '', room }) {
+function hire({ name, role, dept, brief, brain = 'auto', effort = '', lead = false, hair = '', skin = '', room }) {
   role = role.trim() || 'Assistant';
   const known = ROLES.find((r) => r.title.toLowerCase() === role.toLowerCase());
   dept = openDept((dept || known?.dept || chief()?.dept || 'Management').trim(), room);
   if (freeDesks(dept) < 1) giveRoom(dept);
   name = (name || '').trim();
   if (!name || byName(name) || name.toLowerCase() === boss().toLowerCase()) name = freeName();
-  const a = { id: uid(), name, role, dept, brief: brief?.trim() || known?.brief || '', brain, lead, hair, skin };
+  const a = { id: uid(), name, role, dept, brief: brief?.trim() || known?.brief || '', brain, effort, lead, hair, skin };
   office.team.push(a);
   if (!seat(a, false)) { // someone who was let go is still packing up
     office.team.pop();
@@ -220,7 +220,7 @@ const originOf = (t) => `Given to ${nameOf(t.to)} by ${nameOf(t.by)}.${t.why ? `
 async function startWork(id, taskId) {
   const t = task(taskId);
   const a = agent(id);
-  Object.assign(t, { status: 'working', steps: [], advice: [], error: null, question: null, job: uid() });
+  Object.assign(t, { status: 'working', steps: [], advice: [], error: null, link: null, question: null, job: uid() });
   changed();
   const out = await think(a, {
     id: t.job, kind: 'work', task: { title: t.title, brief: t.brief, origin: originOf(t) },
@@ -229,7 +229,7 @@ async function startWork(id, taskId) {
   t.question = null;
   questions.delete(t.id);
   if (out.stopped) t.status = 'stopped';
-  else if (out.error) Object.assign(t, { status: 'failed', error: out.error });
+  else if (out.error) Object.assign(t, { status: 'failed', error: out.error, link: out.link });
   else Object.assign(t, { status: 'done', result: out.result, via: out.via });
   const bot = sim.bots.get(id);
   if (bot && agent(id)) {
@@ -272,7 +272,7 @@ async function think(a, data, { task: t = null, words = '', onText, onStep } = {
     try { out = { text: await ACTIONS[e.name](e.input, { a, t, words, job: id }) }; } catch (err) { out = { error: err.message }; }
     desk.answer({ id, call: e.call, ...out });
   });
-  const out = await desk.job({ ...data, id, brain: a.brain, me: card(a), team: roster(), leads: leads(a), asked: words || t?.asked });
+  const out = await desk.job({ ...data, id, brain: a.brain, effort: a.effort, me: card(a), team: roster(), leads: leads(a), asked: words || t?.asked });
   live.delete(id);
   for (const x of approvals.filter((y) => y.job === id)) x.answer({ ok: false }, true);
   return out;
@@ -350,7 +350,7 @@ async function lookAhead() {
   });
   looking = false;
   notBefore = Date.now() + 30_000;
-  if (!out.stopped && out.error) { notBefore = Date.now() + 10 * 60_000; fail('office', out.error); return renderDock(); }
+  if (!out.stopped && out.error) { notBefore = Date.now() + 10 * 60_000; fail('office', out.error, out.link); return renderDock(); }
   if (out.stopped) return renderDock();
   const { reply: words, done: reached } = out.result;
   const made = reached ? [] : handOut(out.result, a, { why: words, asked: office.goals }, true);
@@ -562,9 +562,10 @@ const history = (id) => {
   while (lines.length && lines[0].who === 'agent') lines.shift(); // a conversation starts with somebody else
   return lines.map((l) => (l.who === 'agent' ? { role: 'assistant', content: l.text } : { role: 'user', content: l.who === 'note' ? `<event>${l.text}</event>` : l.text }));
 };
-function fail(id, text) {
+/** link: the page where the boss can put it right. */
+function fail(id, text, link) {
   addLine(id, 'note', text);
-  office.chats[id].at(-1).bad = true;
+  Object.assign(office.chats[id].at(-1), { bad: true, link });
   renderTalk(id);
 }
 const taskLines = (list) => list.map((t) => `"${t.title}" (${nameOf(t.to)}): ${LABEL[t.status].toLowerCase()}${t.steps.length && t.status === 'working' ? `, now ${t.steps.at(-1)}` : ''}`).join('; ') || 'none';
@@ -600,7 +601,7 @@ async function talkTo(id, text) {
   }, { words: text, onText: (e) => { drafts[id] = e.reset ? '' : (drafts[id] ?? '') + e.delta; if (bot) sim.say(bot, drafts[id].slice(-140), 3); renderTalk(id); } });
   delete drafts[id];
   if (!agent(id)) return;
-  if (out.error) return fail(id, out.error);
+  if (out.error) return fail(id, out.error, out.link);
   reply(id, a, out.result.trim() || 'On it.');
 }
 
@@ -627,7 +628,7 @@ async function tellOffice(text) {
   }, { words: text, onStep: toast });
   delete drafts.office;
   says(a.id, '', 0);
-  if (out.error) return fail('office', out.error);
+  if (out.error) return fail('office', out.error, out.link);
   const made = handOut(out.result, a, { why: `${boss()} told the office: “${text.slice(0, 400)}”`, asked: text });
   reply('office', a, out.result.reply || 'Done.');
   if (made.length && !open) show('work');
@@ -685,6 +686,8 @@ function renderStrip() {
     picker.replaceChildren(...groups, h('option', { value: '+' }, 'More models and AIs…'));
     picker.value = `${main.id}:${main.model}`;
   }
+  $('effort').hidden = !main;
+  $('effort').value = store.settings.effort;
 
   const { total } = usage;
   const tokens = total.input + total.output;
@@ -695,6 +698,12 @@ function renderStrip() {
   $('usage').replaceChildren(...[max ? h('meter', { value: Math.min(used, max), max, high: max * 0.8, optimum: 0, 'aria-hidden': 'true' }) : null, h('span', {}, words)].filter(Boolean));
   $('usage').hidden = !main && !total.requests;
 }
+$('effort').append(h('option', { value: '' }, 'Automatic effort'), ...Object.entries(EFFORTS).map(([v, t]) => h('option', { value: v }, `${t} effort`)));
+$('effort').addEventListener('change', async (e) => {
+  const { value } = e.target;
+  await configure({ effort: value });
+  toast(value ? `Everyone now thinks with ${EFFORTS[value].toLowerCase()} effort.` : 'Everyone now thinks lightly in chats and harder at work.');
+});
 $('model').addEventListener('change', async (e) => {
   const picked = e.target.value;
   e.target.blur();
@@ -856,6 +865,7 @@ function renderTalk(id) {
     if (l.who === 'agent') { el.classList.add('md'); el.innerHTML = markdown(l.text); }
     else el.textContent = l.who === 'note' && id !== 'office' ? l.text.replace(/^You (asked|told|said)/gm, `${nameOf(id)} $1`).replace(/\b(asked|told|gave) you\b/, `$1 ${nameOf(id)}`).replace(/\. You said:/, `. ${nameOf(id)} said:`) : l.text;
     if (l.task && task(l.task)) el.append(h('br'), h('button', { class: 'btn', onclick: () => taskView(task(l.task)) }, task(l.task).status === 'done' ? 'See the result' : 'See the task'));
+    if (l.link) el.append(h('br'), webButton(l.link, 'Open the billing page'));
     return el;
   });
   if (drafts[id] !== undefined) rows.push(h('div', { class: 'msg agent' }, drafts[id] || h('span', { class: 'dots' }, 'Thinking')));
@@ -907,6 +917,8 @@ function brainSelect(value) {
       [...new Map([...p.models.slice(0, FEW), ...(value.includes(':') && p.id === id ? [{ id: value.slice(id.length + 1) }] : [])].map((m) => [m.id, m])).values()].map((m) => h('option', { value: `${p.id}:${m.id}` }, modelName(m))))));
 }
 
+const effortSelect = (value = '') => options(EFFORTS, { name: 'effort', value }, 'Same as everyone');
+
 /** back: the screen to return to. */
 function hireDialog(a = null, { room, back } = {}) {
   const role = h('input', { name: 'role', required: true, maxlength: 60, value: a?.role ?? '', placeholder: 'Pick one above or type any job' });
@@ -932,10 +944,10 @@ function hireDialog(a = null, { room, back } = {}) {
     } }, r.title);
     return b;
   }));
-  const brain = brainSelect(a?.brain ?? 'auto');
+  const place = h('div', { class: 'field' }, field('Department', dept), fresh);
   openDialog(sheet(a ? `Edit ${a.name}` : 'Hire someone', [a ? 'Save' : 'Hire', (f) => {
     const data = {
-      name: f.get('name').trim(), role: f.get('role').trim(), brief: f.get('brief').trim(), brain: f.get('brain'), lead: f.get('lead') === 'on',
+      name: f.get('name').trim(), role: f.get('role').trim(), brief: f.get('brief').trim(), brain: f.get('brain'), effort: f.get('effort'), lead: f.get('lead') === 'on',
       dept: (f.get('dept') === '+' ? f.get('fresh') : f.get('dept')).trim(),
       ...(showsPeople() && { hair: f.get('hair'), skin: f.get('skin') }),
     };
@@ -953,8 +965,9 @@ function hireDialog(a = null, { room, back } = {}) {
   field('Job', role),
   h('div', { class: 'pair' },
     field('Name', h('input', { name: 'name', maxlength: 24, value: a?.name ?? freeName(), required: !!a })),
-    a ? field('AI', brain) : field('How many', h('input', { name: 'count', type: 'number', min: 1, max: 12, value: 1, required: true }))),
-  h('div', { class: 'pair' }, h('div', { class: 'field' }, field('Department', dept), fresh), a ? h('span') : field('AI', brain)),
+    a ? place : field('How many', h('input', { name: 'count', type: 'number', min: 1, max: 12, value: 1, required: true }))),
+  a ? null : place,
+  h('div', { class: 'pair' }, field('AI', brainSelect(a?.brain ?? 'auto')), field('Effort', effortSelect(a?.effort))),
   showsPeople() ? h('div', { class: 'pair' }, field('Hair', options(HAIR, { name: 'hair', value: a?.hair ?? '' }, 'Automatic')), field('Skin', options(SKINS, { name: 'skin', value: a?.skin ?? '' }, 'Automatic'))) : null,
   field('How they work', brief),
   h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'lead', checked: a?.lead ?? false }), 'Leads the department, and gets the cabin if there is one'),
@@ -1021,7 +1034,7 @@ function redesign({ plan, departments }) {
 }
 /** Everything about people, departments and how the company runs, in one place. */
 const company = (tab) => openCompany({
-  office, openDept, giveRoom, changeDept, closeDept, change, letGo, brainSelect, changed, carryOn, leads, tasksLeft,
+  office, openDept, giveRoom, changeDept, closeDept, change, letGo, brainSelect, effortSelect, changed, carryOn, leads, tasksLeft,
   hire: (back) => hireDialog(null, { back }), edit: (a, back) => hireDialog(a, { back }), layout: () => layoutDialog(), talk: (a) => { closeDialog(); openAgent(a.id); }, desks: (dept) => layout.desks(dept).length,
   setGoals: (goals) => { if (goals === (office.goals ?? '')) return; office.goals = goals; office.rest = null; notBefore = 0; changed(); lookAhead(); },
 }, tab);
@@ -1057,6 +1070,7 @@ function taskView(t) {
     h('div', { class: 'row' }, h('h2', {}, t.title), h('span', { class: `pill ${t.status}` }, LABEL[t.status])),
     h('p', { class: 'hint' }, `${originOf(t)}${t.via ? ` Done with ${t.via}.` : ''}`),
     t.error ? h('p', { class: 'err' }, t.error) : null,
+    t.link ? h('div', { class: 'row' }, webButton(t.link, 'Open the billing page')) : null,
     t.result ? result : h('p', { class: 'brief' }, t.brief),
     t.status === 'done' && t.via !== 'Demo' && written.length ? h('div', { class: 'row' }, written.map((file) => h('button', { class: 'btn', onclick: async () => { const r = await desk.reveal({ file }); if (r.error) toast(r.error); } }, `Show ${file}`))) : null,
     t.advice?.length ? h('details', { open: true }, h('summary', {}, 'Advice from colleagues'), t.advice.map((x) => h('blockquote', {}, h('small', {}, x.question), h('p', {}, h('b', {}, `${x.who}: `), x.answer)))) : null,
