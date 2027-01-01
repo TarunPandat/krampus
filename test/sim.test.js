@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { FOODS, foodNamed } from '../app/food.js';
+import { COMMANDS, commandNamed, matching, split } from '../app/commands.js';
 import { ARMS, BODY, moveAt, strike, tidyMoves } from '../app/moves.js';
 import { reason, spare, workload } from '../app/staffing.js';
 import assert from 'node:assert/strict';
@@ -243,4 +244,15 @@ test('the team is looked at when somebody has too much to do, or nothing', () =>
   assert.equal(look([t('Mei', 'done', now - 30 * hour)])[0], null); // everybody rests, so nobody is idle
   team[3].keep = true;
   assert.deepEqual(look([t('Mei', 'done', now - hour)])[1], ['Omar']);
+});
+
+test('a slash lists every command and skill, and typing finds them', () => {
+  const skills = Array.from({ length: 400 }, (_, i) => ({ name: `shop:skill-${i}`, words: 'x', skill: true }));
+  const all = [...COMMANDS, ...skills];
+  assert.deepEqual(matching(all, ''), all);
+  assert.equal(matching(all, 'mod')[0].name, 'model');
+  assert.equal(matching(all, 'skill-399')[0].name, 'shop:skill-399');
+  assert.equal(commandNamed('cost').name, 'usage');
+  assert.deepEqual(split('/model opus 5'), { name: 'model', rest: 'opus 5' });
+  assert.equal(split('/Users/me/file.txt'), null);
 });

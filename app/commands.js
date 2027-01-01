@@ -48,7 +48,7 @@ export function split(text) {
 export const commandNamed = (name) => COMMANDS.find((c) => c.name === name || c.also.includes(name));
 
 /** What fits what was typed so far, the closest first. Each thing in the list has a name, and maybe a label and other names. */
-export function matching(list, typed, most = 60) {
+export function matching(list, typed) {
   const t = typed.toLowerCase();
   const near = (x) => {
     const names = [x.name, ...(x.also ?? []), x.label ?? ''].map((n) => n.toLowerCase());
@@ -58,5 +58,5 @@ export function matching(list, typed, most = 60) {
     if (names.some((n) => n.split(/[\s:-]/).some((w) => w.startsWith(t)))) return 3;
     return names.some((n) => n.includes(t)) ? 4 : 9;
   };
-  return list.map((x) => [near(x), x]).filter(([n]) => n < 9).sort((a, b) => a[0] - b[0]).slice(0, most).map(([, x]) => x);
+  return list.map((x) => [near(x), x]).filter(([n]) => n < 9).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
 }

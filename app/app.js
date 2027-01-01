@@ -1392,17 +1392,29 @@ function composer(form, { label, chat = 'office' }) {
   };
   let fits = [];
   let at = 0;
-  /** keep: stay on the same line of the list. */
-  function suggest(keep = false) {
-    if (!keep) { fits = offers(input.value, chat); at = Math.max(0, fits.findIndex((x) => x.on)); }
+  let lines = []; // the buttons in the list
+  function suggest(list = offers(input.value, chat)) {
+    fits = list;
+    const all = input.value === '/'; // then commands and skills each have a heading
+    const skills = fits.filter((x) => x.skill).length;
+    const part = (x, i) => (all && (!i || x.skill !== fits[i - 1].skill) ? [h('div', { class: 'part', role: 'presentation' }, x.skill ? `Skills (${skills})` : `Commands (${fits.length - skills})`)] : []);
+    lines = fits.map((x, i) => h('button', { type: 'button', role: 'option', tabindex: -1, id: `${menu.id}-${i}`, 'aria-selected': 'false', onclick: () => pick(x) },
+      h('b', {}, x.label ?? `/${x.name}`, x.arg ? h('i', {}, ` ${x.arg}`) : null, x.on ? h('i', {}, ' now') : null), h('span', {}, x.words)));
+    menu.replaceChildren(...fits.flatMap((x, i) => [...part(x, i), lines[i]]));
     menu.hidden = !fits.length;
-    menu.replaceChildren(...fits.map((x, i) => h('button', { type: 'button', role: 'option', tabindex: -1, id: `${menu.id}-${i}`, 'aria-selected': String(i === at), onclick: () => pick(x) },
-      h('b', {}, x.label ?? `/${x.name}`, x.arg ? h('i', {}, ` ${x.arg}`) : null, x.on ? h('i', {}, ' now') : null), h('span', {}, x.words))));
     input.setAttribute('aria-expanded', String(!menu.hidden));
     if (menu.hidden) return input.removeAttribute('aria-activedescendant');
-    input.setAttribute('aria-activedescendant', `${menu.id}-${at}`);
-    menu.children[at].scrollIntoView({ block: 'nearest' });
+    menu.scrollTop = 0;
+    mark(Math.max(0, fits.findIndex((x) => x.on)));
   }
+  function mark(i) {
+    lines[at]?.setAttribute('aria-selected', 'false');
+    at = i;
+    lines[at].setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-activedescendant', lines[at].id);
+    if (at) lines[at].scrollIntoView({ block: 'nearest' }); else menu.scrollTop = 0; // with its heading
+  }
+  form.relist = () => { if (fits.length) suggest(); }; // there may be new skills
   /** Runs it, or waits for what should follow. */
   function pick(x, run = true) {
     input.focus();
@@ -1412,7 +1424,7 @@ function composer(form, { label, chat = 'office' }) {
   }
   menu.addEventListener('mousedown', (e) => e.preventDefault()); // the text box keeps the focus
   input.addEventListener('input', () => suggest());
-  input.addEventListener('blur', () => { fits = []; suggest(true); });
+  input.addEventListener('blur', () => suggest([]));
   input.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); form.attach(e.clipboardData.files); } });
   const pickFiles = h('input', { type: 'file', multiple: true, hidden: true, tabindex: -1, 'aria-hidden': 'true', onchange: () => { form.attach(pickFiles.files); pickFiles.value = ''; } });
   const plus = h('button', { type: 'button', class: 'icon', title: 'Attach files or pictures. You can also drop or paste them', 'aria-label': 'Attach files or pictures', onclick: () => pickFiles.click() }, ICON.plus());
@@ -1460,8 +1472,10 @@ function composer(form, { label, chat = 'office' }) {
     if (e.isComposing) return;
     if (fits.length) {
       const move = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-      if (move) { e.preventDefault(); at = (at + move + fits.length) % fits.length; return suggest(true); }
-      if (e.key === 'Escape') { e.stopPropagation(); fits = []; return suggest(true); }
+      if (move) { e.preventDefault(); return mark((at + move + fits.length) % fits.length); }
+      const jump = { PageDown: 8, PageUp: -8 }[e.key];
+      if (jump) { e.preventDefault(); return mark(Math.min(fits.length - 1, Math.max(0, at + jump))); }
+      if (e.key === 'Escape') { e.stopPropagation(); return suggest([]); }
       if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); return pick(fits[at], !!fits[at].full); }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return pick(fits[at]); }
     }
@@ -1675,6 +1689,7 @@ desk.onEvent((e) => {
   if (e.type !== 'settings') return live.get(e.id)?.(e);
   setSettings(e.settings);
   refreshSettings();
+  for (const form of document.querySelectorAll('form[data-chat]')) form.relist();
 });
 store.company = () => ({ team: office.team, departments: deptNames() });
 let shownLook = JSON.stringify(store.settings.look);
