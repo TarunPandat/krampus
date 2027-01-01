@@ -1,7 +1,7 @@
 {
   "name": "krampus",
   "productName": "Krampus",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "author": "Krampus contributors",
   "desktopName": "krampus.desktop",
   "description": "A desktop office where AI agents work like people, and you are the boss.",
