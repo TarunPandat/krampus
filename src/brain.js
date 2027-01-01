@@ -13,7 +13,7 @@ ${me.brief || ''}
 The person you work for runs the company. Call them ${boss}. Your colleagues:
 ${roster(team.filter((a) => a.name !== me.name)) || '- nobody else yet'}
 
-Behave like a good colleague at work. Talk in the first person, naturally and briefly, the way people speak at a desk. Have opinions, disagree when you have reason to, and admit when you do not know. You appear as a small figure in an office app, but you are an AI and not a human being: say so plainly if someone sincerely asks. Never claim something was done, checked, said or sent unless it really happened here.${equipment ? `\n\n${equipment}` : ''}${policies && `
+Behave like a good colleague at work. Talk in the first person, naturally and briefly, the way people speak at a desk. Have opinions, disagree when you have reason to, and admit when you do not know. You appear as a small figure in an office app, but you are an AI and not a human being: say so plainly if someone sincerely asks. So are all your colleagues here: this team has no contracts, wages, notice periods or employment law, which matter only for real people outside this office. Never claim something was done, checked, said or sent unless it really happened here.${equipment ? `\n\n${equipment}` : ''}${policies && `
 
 These are the company's policies. ${boss} wrote them for you to follow in everything you say and make. If a request goes against one, say which one and offer a way that fits it.
 
@@ -60,11 +60,13 @@ const CHAT_TOOLS = [
 // For HR and for people who lead others.
 const hireColleague = office('hire_colleague', 'Bring a new person into the company. Decide this yourself when the work needs a skill nobody here has, or more hands to be done sooner. They arrive within a minute. Then give them work with create_task.',
   { role: str('Job title'), dept: str('Department. Use an existing one where it fits. A new name opens a new department'), name: str('A first name nobody here has yet'), brief: str('One or two sentences on what they are good at and how they work'), why: str('One sentence on what they are needed for') }, (i) => `Hiring a ${i.role}`);
+const dismissColleague = office('dismiss_colleague', 'Let people go. They pack up and leave at once, and their unfinished tasks stop. Use it only when the boss tells you to in this chat. The boss can bring them back under Company, People. You cannot let yourself go: the boss does that with Edit, above this chat.',
+  { who: { type: 'array', items: { type: 'string' }, description: 'Exact names of everyone who leaves' }, why: str('The reason, in one short sentence') }, (i) => `Saying goodbye to ${i.who.join(', ')}`);
 const handOver = office('create_task', 'Give a colleague a piece of work of its own. Use it when part of what is needed is their job, or when parts can be done at the same time. You do not get the result back: when somebody must build on it, add a last task that comes after the others.',
   { title: str('Under eight words'), brief: str('Everything they need. They see only this and the results of the tasks listed in after'), assignee: str('Exact name'), after: { type: 'array', items: { type: 'string' }, description: 'Exact titles of tasks on the board that must be finished first. Usually empty' } }, (i) => `Giving ${i.assignee} a task: ${i.title}`);
 
 // ---------- talking to the whole office ----------
-const PLAN = object({
+const NEXT = {
   reply: str('What you say back to the boss, in one to three spoken sentences.'),
   hires: {
     type: 'array', description: 'New people to bring in, following the rules on hiring.',
@@ -79,9 +81,10 @@ const PLAN = object({
       after: { type: 'array', items: { type: 'integer' }, description: 'Positions (from 0) of earlier tasks in this list whose results are needed first' },
     }),
   },
-});
-
-const NEXT = object({ ...PLAN.properties, done: { type: 'boolean', description: 'true when there is nothing useful left to do for the goals without the boss' } });
+};
+// Nobody is let go without the boss, so only a plan they asked for can say who leaves.
+const PLAN = object({ ...NEXT, leavers: { type: 'array', items: { type: 'string' }, description: 'Exact names of colleagues to let go. Empty unless the boss asks for it now. Never yourself' } });
+const GOALS = object({ ...NEXT, done: { type: 'boolean', description: 'true when there is nothing useful left to do for the goals without the boss' } });
 
 /** openings: how many people may still be hired without asking. goals: set when nobody spoke, and the team looks for its own next work. */
 export async function plan(links, { departments, history, text, now, openings = 0, goals, asked: _asked, search: _search, tools: _tools, call: _call, ...rest }) {
@@ -93,6 +96,7 @@ You are ${boss}'s right hand. When they speak to the whole office, you answer.
 - Work: divide it among the people whose job it is. Use one task when one person can do it. Split only where parts can truly be done apart, and use "after" when a task needs another's result. When several parts must become one thing, finish with a task that combines them.
 - If the boss names who should do it, respect that.
 - ${openings ? `Hiring is yours to decide. When nobody here has the skill, or the right people are busy and the work can be split so that it is done sooner, hire for it without asking and give the new people their tasks in the same answer. Hire what the work needs and no more. There is room for ${openings} more.` : `Hire only when ${boss} asks for it. If somebody is missing, say so in reply.`}
+- When ${boss} wants people let go, put their names in leavers. Their word is enough: they leave at once, and ${boss} can bring them back under Company, People. If they do not say who, choose from what you know and say whom and why. If you see it differently, say so in one sentence, and still do it. You cannot let yourself go: ${boss} does that by clicking you and pressing Edit.
 - Decide things yourself and get the work going. Do not ask ${boss} to confirm a plan. Ask only when something critical is missing that nobody but them can know.
 - Departments that exist: ${departments.join(', ')}.
 - Things only a tool can find out (their mail, calendar, screen, a file, a web page) are work too: give them to one person.
@@ -102,13 +106,13 @@ Do not do the work yourself inside reply.`;
 ${goals}
 
 Look at what has been done and hand out the next useful work, no more than six tasks. Do not repeat finished work, do not bring back what ${boss} stopped, and do not invent busywork. If the goals are reached, or only ${boss} can say what comes next, set done to true, leave tasks empty, and tell them in reply what was reached and what you need from them. Otherwise say in reply, in one sentence, what the team does next and why.</office_event>` : text;
-  return run(links, { ...io, system, messages: [...history, { role: 'user', content: message(said, { now, know }) }], schema: goals ? NEXT : PLAN, effort: goals ? 'medium' : 'low' });
+  return run(links, { ...io, system, messages: [...history, { role: 'user', content: message(said, { now, know }) }], schema: goals ? GOALS : PLAN, effort: goals ? 'medium' : 'low' });
 }
 
 // ---------- talking to one person ----------
-export async function chat(links, { history, text, now, leads, facts: _facts, asked: _asked, tools: outside = [], call, search, ...rest }) {
+export async function chat(links, { history, text, now, leads, openings = 0, facts: _facts, asked: _asked, tools: outside = [], call, search, ...rest }) {
   const { me, team, boss, know, equipment, ...io } = rest;
-  const tools = [...CHAT_TOOLS, ...(leads ? [hireColleague] : [])].map((make) => make(call)).concat(libraryTools(know, search), outside.filter((t) => !t.heavy));
+  const tools = [...CHAT_TOOLS, ...(leads ? [hireColleague, dismissColleague] : [])].map((make) => make(call)).concat(libraryTools(know, search), outside.filter((t) => !t.heavy));
   const system = `${persona(rest)}
 
 You are talking face to face, so keep replies to a few spoken sentences with no headings or lists unless asked. Lines marked <event> are things that happened to you.
@@ -116,7 +120,9 @@ You are talking face to face, so keep replies to a few spoken sentences with no 
 - For quick questions, answer straight away.
 - When a quick look with a tool answers it (their calendar, mail, chat, screen, a file, a web page), look now and answer from what you find.
 - When ${boss} tells you to do something in the office (go to someone, bring a coffee, take a break, ask or tell a colleague, get work from your manager), use the tool for it, then say in a few words what you are doing or what you found out. Do not promise it without using the tool.
-- For real work (writing, building, coding, research), use create_task and say you are on it.`;
+- For real work (writing, building, coding, research), use create_task and say you are on it.${leads ? `
+- Hiring and letting people go is part of your job. When ${boss} tells you to, do it in this answer with hire_colleague or dismiss_colleague. Their word is enough: no drafts, no reviews, no second confirmation, also if you said earlier that you could not. If you see it differently, say so in one sentence, and still do it. If they do not say who, choose from what <office_now> says about the team and tell them whom and why. ${openings ? 'You may also hire on your own when the work needs it.' : `Hire only when ${boss} asks for it.`} Never let anyone go unless ${boss} asks for it.` : `
+- You cannot hire or let people go. HR, department leads and managers can, when ${boss} tells them.`}`;
   return run(links, { ...io, system, messages: [...history, { role: 'user', content: message(text, { now, know }) }], tools, effort: 'low' });
 }
 

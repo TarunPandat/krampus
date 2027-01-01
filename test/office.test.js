@@ -188,12 +188,13 @@ test('demo chat: knows the everyday things a boss says', async () => {
     const { result } = await demo.chat({ me: team[2], team, boss: 'Boss', text, facts, call: async (name, i) => { calls.push([name, ...Object.values(i)]); return 'ok'; }, onText() {} });
     return calls[0] ?? result;
   };
-  const got = await Promise.all(['what are you working on?', 'why?', 'who gave you that task?', 'bring me a coffe', 'take new tasks from manager', 'go to hr', 'ask Lena about sick leave', 'tell Omar the launch is Friday', 'come to my office', 'stop that please', 'draft a menu'].map(ask));
+  const got = await Promise.all(['what are you working on?', 'why?', 'who gave you that task?', 'bring me a coffe', 'take new tasks from manager', 'go to hr', 'ask Lena about sick leave', 'tell Omar the launch is Friday', 'come to my office', 'stop that please', 'draft a menu', 'hire a data analyst', 'fire Omar and Lena', 'let Omar go', 'let Omar know we go live'].map(ask));
   assert.match(got[0], /Poster.*drawing.*You asked/);
   assert.match(got[1], /summer party/);
   assert.match(got[2], /You did, Boss/);
   assert.deepEqual(got.slice(3), [
     ['bring', 'coffee'], ['ask_for_work', 'Omar'], ['go_to', 'HR'], ['ask_colleague', 'Lena', 'sick leave'], ['tell_colleague', 'Omar', 'the launch is Friday'],
     ['go_to', 'boss'], ['stop_task', 'Poster'], ['create_task', 'draft a menu', 'draft a menu', 'Mei'],
+    ['hire_colleague', 'Data analyst', '', '', '', 'Boss asked for it.'], ['dismiss_colleague', ['Omar', 'Lena'], 'Boss asked for it.'], ['dismiss_colleague', ['Omar'], 'Boss asked for it.'], ['tell_colleague', 'Omar', 'we go live'],
   ]);
 });

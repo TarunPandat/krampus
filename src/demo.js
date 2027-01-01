@@ -19,11 +19,16 @@ function titled(text) {
   const t = text.replace(/[.!\s]+$/, '');
   return t.length > 70 ? `${t.slice(0, 70).replace(/\s+\S*$/, '')}…` : t;
 }
+/** "let Omar go" is a goodbye, "let Omar know we go live" is not. */
+const FIRE = /\b(fire|dismiss|sack|terminate|lay ?off)\b|\blet\s+\S+(\s+and\s+\S+)?\s+go\W*$/i;
+const HIRE = /\b(?:hire|create|add|recruit)\b\s+(?:an?\s+|another\s+|new\s+)*([a-z ]{2,40}?)(?:\s+(?:called|named)\s+([a-z]+))?[.!]?$/i;
 const mentions = (text, words) => new RegExp(`(^|\\W)${words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\W|$)`, 'i').test(text);
 
 export async function plan({ me, team, text, onText, signal }) {
   await pause(900, signal);
-  const hire = text.match(/\b(?:hire|create|add|recruit)\b\s+(?:an?\s+|another\s+|new\s+)*([a-z ]{2,40}?)(?:\s+(?:called|named)\s+([a-z]+))?[.!]?$/i);
+  const leavers = FIRE.test(text) ? team.filter((a) => a.name !== me.name && mentions(text, a.name)).map((a) => a.name) : [];
+  if (leavers.length) return { result: { reply: 'Done. They are packing up.', hires: [], tasks: [], leavers }, via };
+  const hire = text.match(HIRE);
   if (hire) {
     const role = hire[1].trim().replace(/^./, (c) => c.toUpperCase());
     return { result: { reply: `On it. I've asked HR to bring in a ${role.toLowerCase()}.`, hires: [{ name: hire[2] ?? '', role, dept: '', brief: '' }], tasks: [] }, via };
@@ -53,6 +58,11 @@ export async function chat({ me, team, boss, text, facts, call, ...io }) {
   const dept = depts.find((d) => mentions(text, d));
   const lead = (d) => others.find((a) => a.dept === d && a.lead) ?? others.find((a) => a.dept === d);
   const t = facts.task;
+
+  const leavers = FIRE.test(text) ? others.filter((a) => mentions(text, a.name)).map((a) => a.name) : [];
+  if (leavers.length) return does('dismiss_colleague', { who: leavers, why: `${boss} asked for it.` });
+  const hire = /\b(hire|recruit)\b/i.test(text) && text.match(HIRE);
+  if (hire) return does('hire_colleague', { role: hire[1].trim().replace(/^./, (c) => c.toUpperCase()), dept: '', name: hire[2] ?? '', brief: '', why: `${boss} asked for it.` });
 
   if (t && /\bwho\b.*\b(gave|assigned|asked|told|sent|wants?)\b/i.test(text)) return say(`${t.by === boss ? `You did, ${boss}` : `${t.by} gave it to me`}. It's “${t.title}”.${t.why ? ` The reason: ${t.why}` : ''}`);
   if (t && /^\s*(but\s+)?why\b|\bwhy (are|is|do)\b/i.test(text)) return say(t.why ? `Because of this: ${t.why}` : `${t.by === boss ? 'You' : t.by} asked for it, and didn't say why.`);

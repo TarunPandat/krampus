@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { run, checkBaseURL, explain, listModels } from '../src/ai.js';
-import { plan, settle, work } from '../src/brain.js';
+import { chat, plan, settle, work } from '../src/brain.js';
 import { Workspace } from '../src/workspace.js';
 import { hands } from '../src/hands.js';
 import { Gate, KINDS } from '../src/rules.js';
@@ -71,7 +71,7 @@ test('Claude: a worker writes a file, asks the boss, then reports', async (t) =>
 
 test('planning falls back to the backup AI when Claude refuses the key', async (t) => {
   const down = await server(t, (res) => { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"type":"error","error":{"type":"authentication_error","message":"no"}}'); });
-  const answer = { reply: 'Ok', hires: [], tasks: [{ title: 'Logo', brief: 'Draw', assignee: 'Mei', after: [] }] };
+  const answer = { reply: 'Ok', hires: [], tasks: [{ title: 'Logo', brief: 'Draw', assignee: 'Mei', after: [] }], leavers: ['Omar'] };
   const up = await server(t, (res) => sse(res, [
     { choices: [{ delta: { content: '```json\n' + JSON.stringify(answer) } }] },
     { choices: [{ delta: { content: '\n```' }, finish_reason: 'stop' }] }, '[DONE]']));
@@ -96,7 +96,20 @@ test('the team finds its own next work, and the chief settles everyday questions
   const [first, second] = s.seen.map((r) => JSON.stringify(r));
   assert.match(first, /Open the tea shop/);
   assert.match(first, /room for 3 more/);
+  assert.doesNotMatch(first, /"leavers"/); // nobody is let go when the boss has not spoken
   assert.match(second, /Blue or green\?/);
+});
+
+test('people who lead can hire and let go in a chat, others cannot, and nobody is let go from a desk', async (t) => {
+  const s = await server(t, (res) => sse(res, claudeReply([{ type: 'text', text: 'Ok' }], 'end_turn'), true));
+  process.env.ANTHROPIC_BASE_URL = s.url;
+  t.after(() => delete process.env.ANTHROPIC_BASE_URL);
+  const io = { me: team[0], team, boss: 'Boss', now: '', history: [], text: 'Fire Omar', call: () => assert.fail('called'), onStep() {}, onText() {} };
+  await chat([claude], { ...io, leads: true });
+  await chat([claude], { ...io, leads: false });
+  await work([claude], { ...io, leads: true, task: { title: 'Page', brief: 'Make it' }, inputs: [] });
+  const may = s.seen.map((r) => ['hire_colleague', 'dismiss_colleague'].map((name) => r.tools.some((x) => x.name === name)));
+  assert.deepEqual(may, [[true, true], [false, false], [true, false]]);
 });
 
 test('OpenAI-style: tool calls split over chunks are joined, and bad ones are reported back', async (t) => {

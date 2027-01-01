@@ -86,6 +86,8 @@ function people(c, go, act) {
       h('thead', {}, h('tr', {}, h('th', {}, all), ['Name', 'Department', 'AI', 'Effort', 'Now', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.map((r) => r.row))) : h('p', { class: 'empty' }, 'Nobody works here yet. Hire your first colleague.'),
     none,
+    c.office.left?.length ? h('div', { class: 'row' }, h('span', { class: 'hint' }, 'Let go by your team:'),
+      c.office.left.toReversed().map((a) => h('button', { type: 'button', class: 'btn', onclick: () => act(() => c.bringBack(a.id)) }, `Bring back ${a.name}`))) : null,
   ];
 }
 
@@ -148,7 +150,7 @@ function running(c, go, act) {
     rest ? h('p', { class: 'hint' }, `The team is waiting for you. ${rest.words}`) : null,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.auto !== false, onchange: (e) => set({ auto: e.target.checked }) }), 'Work by themselves, and settle everyday questions without me'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.hiring !== false, onchange: (e) => set({ hiring: e.target.checked }) }), 'Hire new people without asking me'),
-    h('p', { class: 'hint' }, may.length ? `HR, department leads and managers may hire and hand out work. Right now: ${new Intl.ListFormat('en').format(may)}.` : 'Nobody can hire yet. Give someone the lead of a department, or hire for HR.'),
+    h('p', { class: 'hint' }, may.length ? `HR, department leads and managers may hire and hand out work. They let people go only when you tell them to. Right now: ${new Intl.ListFormat('en').format(may)}.` : 'Nobody can hire yet. Give someone the lead of a department, or hire for HR.'),
     h('div', { class: 'pair' },
       field('Most people in the company', number('maxPeople', 1, 80)),
       field('Most tasks they give themselves in a day', number('maxTasks', 0, 500), `${c.tasksLeft()} left today`)),

@@ -165,14 +165,14 @@ function giveRoom(dept, roomId) {
 }
 
 /** Adds someone to the company. Throws a message for the boss when there is no room. */
-function hire({ name, role, dept, brief, brain = 'auto', effort = '', lead = false, hair = '', skin = '', room }) {
+function hire({ name, role, dept, brief, brain = 'auto', effort = '', lead = false, hair = '', skin = '', room }, id = uid()) {
   role = role.trim() || 'Assistant';
   const known = ROLES.find((r) => r.title.toLowerCase() === role.toLowerCase());
   dept = openDept((dept || known?.dept || chief()?.dept || 'Management').trim(), room);
   if (freeDesks(dept) < 1) giveRoom(dept);
   name = (name || '').trim();
   if (!name || byName(name) || name.toLowerCase() === boss().toLowerCase()) name = freeName();
-  const a = { id: uid(), name, role, dept, brief: brief?.trim() || known?.brief || '', brain, effort, lead, hair, skin };
+  const a = { id, name, role, dept, brief: brief?.trim() || known?.brief || '', brain, effort, lead, hair, skin };
   office.team.push(a);
   if (!seat(a, false)) { // someone who was let go is still packing up
     office.team.pop();
@@ -182,8 +182,10 @@ function hire({ name, role, dept, brief, brain = 'auto', effort = '', lead = fal
   return a;
 }
 
-function letGo(id) {
+/** kept: a colleague did it, so the boss can bring them back, chat and all. */
+function letGo(id, kept = false) {
   const a = agent(id);
+  if (kept) office.left = [...(office.left ?? []), { ...a, chat: office.chats[id] ?? [] }].slice(-20);
   for (const t of office.tasks.filter((x) => x.to === id && !['done', 'failed'].includes(x.status))) stopTask(t, `${a.name} left before finishing this.`);
   office.team = office.team.filter((x) => x.id !== id);
   delete office.chats[id];
@@ -193,6 +195,15 @@ function letGo(id) {
   if (open === id) show('team');
   changed();
   toast(`${a.name} has left the company.`);
+}
+function bringBack(id) {
+  if (sim.bots.has(id)) throw new Error('They are still on their way out. Try again in a moment.');
+  const { chat, ...was } = office.left.find((x) => x.id === id);
+  const a = hire({ ...was, lead: !!was.lead && !office.team.some((x) => x.dept === was.dept && x.lead) }, id);
+  office.left = office.left.filter((x) => x.id !== id);
+  office.chats[id] = chat;
+  addLine(id, 'note', `${boss()} brought you back.`);
+  toast(`${a.name} is back in ${a.dept}.`);
 }
 
 // ---------- tasks ----------
@@ -307,8 +318,22 @@ function welcome(p, by, why = '') {
   toast(`${p.name} joined ${p.dept} as ${p.role}.`);
 }
 
-/** Turns a plan into new people and tasks. own: nobody asked for it, so the limits for the team's own decisions count. */
-function handOut({ hires = [], tasks = [] }, a, why, own = false) {
+/** by lets people go, because the boss said so. Nobody leaves when one of the names is wrong. */
+function dismiss(names, by, why = '') {
+  const who = [...new Set(names.map((name) => colleague(by, name)))];
+  for (const p of who) {
+    says(p.id, 'Goodbye, everyone!', 6);
+    letGo(p.id, true);
+  }
+  const all = new Intl.ListFormat('en').format(who.map((p) => p.name));
+  addLine('office', 'note', `${by.name} let ${all} go.${why ? ` Why: ${why}` : ''} You can bring them back under Company, People.`);
+  addLine(by.id, 'note', `You let ${all} go because ${boss()} told you to.`);
+  return all;
+}
+
+/** Turns a plan into new people and tasks, and says goodbye to those who leave. own: nobody asked for it, so the limits for the team's own decisions count. */
+function handOut({ hires = [], tasks = [], leavers = [] }, a, why, own = false) {
+  if (leavers.length && !own) try { dismiss(leavers, a); } catch (err) { fail('office', err.message); }
   const renamed = {}; // a hire may get another name when theirs is taken
   for (const p of hires) {
     try {
@@ -395,10 +420,11 @@ const ACTIONS = {
     });
   },
 
-  async hire_colleague({ role, dept, name, brief, why }, { a }) {
+  async hire_colleague({ role, dept, name, brief, why }, { a, words }) {
     if (!leads(a)) throw new Error('Only HR and the people who lead others hire. Ask one of them.');
-    if (store.settings.hiring === false) throw new Error(`${boss()} does the hiring. Say who you would need and why.`);
-    if (!openings()) throw new Error(`The company has the ${store.settings.maxPeople ?? 30} people ${boss()} allows. Give the work to someone who is here.`);
+    const asks = store.settings.hiring === false; // then only the boss's own words in a chat count
+    if (asks && !words) throw new Error(`${boss()} does the hiring. Say who you would need and why.`);
+    if (!asks && !openings()) throw new Error(`The company has the ${store.settings.maxPeople ?? 30} people ${boss()} allows. Give the work to someone who is here.`);
     const hr = office.team.find((x) => x !== a && (x.dept === 'HR' || /\b(hr|recruit\w*)\b/i.test(x.role)));
     if (hr && a.dept !== 'HR') {
       await visit(a, hr, { label: `Asking ${hr.name} to hire someone`, say: `We need a ${role.toLowerCase()}. ${why}`, secs: 5 });
@@ -407,6 +433,12 @@ const ACTIONS = {
     const p = hire({ role, dept, name, brief });
     welcome(p, a, why);
     return `${p.name} has joined ${p.dept} as ${p.role}. Give them their work with create_task.`;
+  },
+
+  dismiss_colleague({ who, why }, { a, words }) {
+    if (!leads(a)) throw new Error('Only HR and the people who lead others let people go. Ask one of them.');
+    if (!words) throw new Error(`Only ${boss()} decides who leaves. Say whom you would let go, and why.`);
+    return `${dismiss(who, a, why)} left the company just now. ${boss()} can bring them back under Company, People.`;
   },
 
   create_task({ title, brief, assignee, after = [] }, { a, words, t }) {
@@ -570,6 +602,9 @@ function fail(id, text, link) {
 }
 const taskLines = (list) => list.map((t) => `"${t.title}" (${nameOf(t.to)}): ${LABEL[t.status].toLowerCase()}${t.steps.length && t.status === 'working' ? `, now ${t.steps.at(-1)}` : ''}`).join('; ') || 'none';
 
+/** For the people who lead: who has work and who does not. */
+const teamNow = () => `The team right now:\n${office.team.map((a) => `- ${a.name}: ${sim.status(a.id, nameOf).doing.toLowerCase()}. Open tasks: ${taskLines(office.tasks.filter((t) => t.to === a.id && ['working', 'asking', 'waiting'].includes(t.status)))}`).join('\n')}`;
+
 /** What someone knows about their own situation. */
 function situation(a) {
   const s = sim.status(a.id, nameOf);
@@ -596,7 +631,7 @@ async function talkTo(id, text) {
   renderTalk(id);
   const results = mine.filter((x) => x.result).slice(-2).map((x) => `\nYour report on “${x.title}”:\n${x.result.slice(0, 6000)}`).join('');
   const out = await think(a, {
-    kind: 'chat', history: past, text, now: situation(a) + results,
+    kind: 'chat', history: past, text, openings: openings(), now: `${situation(a)}${results}${leads(a) ? `\n\n${teamNow()}` : ''}`,
     facts: { doing: sim.status(id, nameOf).doing, task: t && { title: t.title, by: nameOf(t.by), why: t.why, step: t.steps.at(-1) }, waiting: mine.filter((x) => x.status === 'waiting' && x !== t).length },
   }, { words: text, onText: (e) => { drafts[id] = e.reset ? '' : (drafts[id] ?? '') + e.delta; if (bot) sim.say(bot, drafts[id].slice(-140), 3); renderTalk(id); } });
   delete drafts[id];
@@ -624,7 +659,7 @@ async function tellOffice(text) {
   office.rest = null; // somebody is back
   const out = await think(a, {
     kind: 'plan', departments: deptNames(), history: past, text, openings: openings(),
-    now: `Open tasks: ${taskLines(office.tasks.filter((t) => t.status !== 'done').slice(-20))}.${office.goals ? ` The company's goals: ${office.goals}` : ''}`,
+    now: `${teamNow()}\n\nAll open tasks: ${taskLines(office.tasks.filter((t) => t.status !== 'done').slice(-20))}.${office.goals ? ` The company's goals: ${office.goals}` : ''}`,
   }, { words: text, onStep: toast });
   delete drafts.office;
   says(a.id, '', 0);
@@ -1034,7 +1069,7 @@ function redesign({ plan, departments }) {
 }
 /** Everything about people, departments and how the company runs, in one place. */
 const company = (tab) => openCompany({
-  office, openDept, giveRoom, changeDept, closeDept, change, letGo, brainSelect, effortSelect, changed, carryOn, leads, tasksLeft,
+  office, openDept, giveRoom, changeDept, closeDept, change, letGo, bringBack, brainSelect, effortSelect, changed, carryOn, leads, tasksLeft,
   hire: (back) => hireDialog(null, { back }), edit: (a, back) => hireDialog(a, { back }), layout: () => layoutDialog(), talk: (a) => { closeDialog(); openAgent(a.id); }, desks: (dept) => layout.desks(dept).length,
   setGoals: (goals) => { if (goals === (office.goals ?? '')) return; office.goals = goals; office.rest = null; notBefore = 0; changed(); lookAhead(); },
 }, tab);

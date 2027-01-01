@@ -31,6 +31,15 @@ export async function check({ page, files, browser }) {
       await page.executeJavaScript('(() => { const t = document.querySelector("#command textarea"); t.value = "Hello?"; t.form.requestSubmit(); })()', true);
       return see('document.querySelector("#log .msg.agent:not(:has(.dots))")?.innerText', 'The answer');
     },
+    'HR hires and lets people go': async () => {
+      const ask = (words) => page.executeJavaScript(`(() => { const t = document.querySelector('#dock textarea'); t.value = ${JSON.stringify(words)}; t.form.requestSubmit(); })()`, true);
+      await page.executeJavaScript('[...document.querySelectorAll(".person")].find((b) => b.innerText.includes("Lena")).click()', true);
+      await ask('Hire a data analyst');
+      await see('/^12 /.test(document.querySelector("#count").textContent)', 'The new colleague');
+      await ask('Fire Raju');
+      await see('/^11 /.test(document.querySelector("#count").textContent)', 'The goodbye');
+      return see('[...document.querySelectorAll("#dock .msg.agent")].at(-1)?.innerText.match(/^Raju left the company/)?.[0]', 'The answer');
+    },
     'every settings screen opens': async () => {
       const names = await page.executeJavaScript('(async () => { document.querySelector("#settings").click(); const names = [...document.querySelectorAll(".settings [role=tab]")].map((b) => b.textContent); for (const n of names) { [...document.querySelectorAll(".settings [role=tab]")].find((b) => b.textContent === n).click(); if (!document.querySelector(".settings [role=tabpanel]").innerText) throw new Error(n); } document.querySelector("#dialog").close(); return names; })()', true);
       return names.join(', ');
