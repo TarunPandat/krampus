@@ -167,16 +167,26 @@ async function check(p, key, baseURL) {
   try { list = await listModels({ id: p.id, name: p.name, key, baseURL: baseURL || p.baseURL }); } catch (err) { throw new Error(explain(err, p.name).message); }
   return list.slice(0, 600);
 }
-/** After connecting: remember the models, choose a sensible one, and use this AI if there is no other. */
+const broke = new Set(); // AIs that had no credit left when last asked
+/** Gives an AI that just became ready its place: the main one if that is missing or has no credit, otherwise the backup if there is none. */
+function place(id) {
+  const was = config.main;
+  if (id === was || !linkFor(id)) return {};
+  const there = linkFor(was);
+  if (there && !broke.has(was)) { if (!linkFor(config.backup)) config.backup = id; return {}; }
+  config.main = id;
+  if (there) config.backup = was; else if (config.backup === id) config.backup = '';
+  return there ? { notice: `${provider(id).name} is your main AI now, because ${there.name} has no credit left. ${there.name} is the backup.` } : {};
+}
+/** After connecting: remember the models, choose a sensible one, and use this AI if there is no better one. */
 function connected(p, list, extra = {}) {
   const saved = (config.links[p.id] = { ...config.links[p.id], off: undefined, list, ...extra });
   const best = (re) => list.map((m) => m.id).filter((id) => re.test(id)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
   if (!saved.model && p.id === 'chatgpt') saved.model = list[0]?.id;
   if (!saved.model && p.id === 'openrouter') saved.model = best(/^anthropic\/claude-opus-[\d.]+$/);
-  if (!linkFor(config.main) && linkFor(p.id)) config.main = p.id;
-  else if (p.id !== config.main && !linkFor(config.backup)) config.backup = p.id;
+  const placed = place(p.id);
   saveConfig();
-  return connections();
+  return { ...connections(), ...placed };
 }
 
 // ---------- requests from the page ----------
@@ -265,11 +275,16 @@ const handlers = {
     return connections();
   },
   configure({ id, model, ...rest }) {
-    if (id) { provider(id); (config.links[id] ??= {}).model = model?.trim() || undefined; }
+    let placed = {};
+    if (id) {
+      const ready = linkFor(provider(id).id);
+      (config.links[id] ??= {}).model = model?.trim() || undefined;
+      if (!ready) placed = place(id); // it only needed a model
+    }
     for (const k of CHOICES) if (k in rest) config[k] = rest[k];
     if (config.backup === config.main) config.backup = '';
     saveConfig();
-    return connections();
+    return { ...connections(), ...placed };
   },
   /** This month's use, and what OpenRouter says is left on the account. */
   async usage() {
@@ -314,7 +329,9 @@ const handlers = {
         call, // asks the office, on the page, to do something. Resolves with what came of it
         onText: (delta, reset) => emit({ type: 'text', delta, reset: !!reset }),
         onStep: (text) => emit({ type: 'step', text }),
+        onBroke: (from) => broke.add(from),
         onUsage: (u) => {
+          broke.delete(u.provider);
           usage.add(u, data.me.name);
           emit({ type: 'usage', usage: usage.summary() });
           if (jobs.has(id) && (job.over = usage.over(config.limit))) job.abort.abort(); // long work stops at the limit too

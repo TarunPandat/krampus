@@ -96,7 +96,7 @@ export function explain(err, asked = 'The AI') {
     const link = PROVIDERS.find((p) => p.name === name)?.billingUrl;
     return { ...say(name === 'Claude'
       ? 'Your Claude Console account has no credit left. Add some on its billing page. Max, Ultra and Team plans include credit every month: claim it on claude.ai under Settings, Billing.'
-      : `Your ${name} account has no credit left. Add some${link ? ' on its billing page' : ''}, or connect another AI.`), link };
+      : `Your ${name} account has no credit left. Add some${link ? ' on its billing page' : ''}, or connect another AI.`), link, broke: true };
   }
   if (status === 404) return say(`${name} does not know that model. Pick another under Settings, AI.`);
   if (status === 429) return say(`${name} is at its rate or spending limit. Wait a little, or connect a backup.`);
@@ -413,16 +413,18 @@ const claudeCode = (link, opts) => runClaudeCode(link, opts, (name, input) => us
 /**
  * Tries each connected provider in order. Moves on only when the failure is the provider's
  * (key, limit, outage), never when the boss pressed stop.
+ * onBroke(id): that one has no credit left.
  * onText(delta, reset): reset means "forget the text so far, a new answer starts".
  */
 export async function run(links, job) {
-  const opts = { onText() {}, onStep() {}, onUsage() {}, onLimits() {}, ...job };
+  const opts = { onText() {}, onStep() {}, onUsage() {}, onLimits() {}, onBroke() {}, ...job };
   for (const [i, link] of links.entries()) {
     try {
       const how = link.id === 'claude' ? runClaude : link.id === 'claudecode' ? claudeCode : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;
       return { result: await how(link, opts), via: link.name };
     } catch (err) {
       const why = explain(err, link.name);
+      if (why.broke) opts.onBroke(link.id);
       const next = links[i + 1];
       if (why.stopped || !why.canSwitch || !next || job.signal?.aborted) throw Object.assign(err, { provider: link.name });
       opts.onText('', true);

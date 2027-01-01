@@ -35,7 +35,9 @@ export const ICON = {
 
 // ---------- settings ----------
 export const store = { settings: null, onChange: [], company: () => ({ team: [], departments: [] }) };
-export function setSettings(next) {
+/** notice: something Krampus decided by itself and has to mention. */
+export function setSettings({ notice, ...next }) {
+  if (notice) toast(notice);
   store.settings = { ...store.settings, ...next };
   store.onChange.forEach((fn) => fn(store.settings));
 }
@@ -100,7 +102,7 @@ export function openDialog(content, kind = '', closed = null) {
   const at = again ? controls().indexOf(document.activeElement) : -1;
   onClosed = closed;
   dialog.className = kind;
-  dialog.replaceChildren(content);
+  dialog.replaceChildren(content, ...dialog.querySelectorAll(':scope > .toasts')); // notices stay until they have been read
   if (!dialog.open) dialog.showModal();
   if (at >= 0) controls()[at]?.focus({ preventScroll: true });
   dialog.scrollTop = top;

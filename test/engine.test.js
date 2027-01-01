@@ -142,7 +142,9 @@ test('no credit: says so in plain words, points to the billing page and lets a b
   process.env.ANTHROPIC_BASE_URL = s.url;
   t.after(() => delete process.env.ANTHROPIC_BASE_URL);
   const both = [claude, { id: 'openrouter', name: 'OpenRouter', key: 'k', model: 'm', baseURL: s.url }];
-  await assert.rejects(run(both, { system: '', messages: [{ role: 'user', content: 'x' }] }), (err) => /openrouter/.test(explain(err, 'Claude').link));
+  const broke = [];
+  await assert.rejects(run(both, { system: '', messages: [{ role: 'user', content: 'x' }], onBroke: (id) => broke.push(id) }), (err) => /openrouter/.test(explain(err, 'Claude').link));
+  assert.deepEqual(broke, ['claude', 'openrouter']);
 });
 
 test('stop is a stop: no backup is tried', async () => {

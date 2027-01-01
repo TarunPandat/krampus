@@ -64,7 +64,7 @@ The pictures were made with scripted answers instead of a real AI.
 
 ## Connect an AI
 
-Open Settings, then AI. Claude is the main AI by default. Pick a second service as a backup, or give single colleagues their own. Effort works the same way: set it for everyone, or per person under Company.
+Open Settings, then AI. Claude is the main AI by default. Pick a second service as a backup, or give single colleagues their own. When the main AI has run out of credit, the next one you connect takes its place. Effort works the same way: set it for everyone, or per person under Company.
 
 | Service | Sign in through the browser | API key |
 |---|---|---|
