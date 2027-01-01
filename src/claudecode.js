@@ -123,6 +123,7 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
     let model = link.model;
     let plan = false;
     let turns = 0;
+    let form = false;
     for await (const line of readline.createInterface({ input: child.stdout })) {
       let e;
       try { e = JSON.parse(line); } catch { continue; }
@@ -137,7 +138,9 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
           if (turns++) onText('', true);
         }
         if (type === 'content_block_start' && block.name === 'WebSearch') onStep('Searching the web');
+        if (type === 'content_block_start') form = block.name === 'StructuredOutput'; // how it fills in the schema
         if (type === 'content_block_delta' && delta.type === 'text_delta' && !schema) onText(delta.text);
+        if (type === 'content_block_delta' && delta.type === 'input_json_delta' && form) onText(delta.partial_json);
         if (type === 'message_delta' && u) onUsage({ provider: link.id, model, input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), output: u.output_tokens ?? 0, ...(plan ? { cost: null, plan } : { cost: claudeCost(model, u) }) });
       } else if (e.type === 'rate_limit_event') {
         const left = (w) => w && { limit: 100, remaining: Math.round(100 - w.utilization * 100), reset: w.resetsAt * 1000 };

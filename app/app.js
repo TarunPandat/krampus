@@ -53,7 +53,7 @@ const live = new Map(); // job id -> event handler
 const questions = new Map(); // task id -> hands the boss's answer to the waiting agent
 const approvals = []; // critical things agents want to do, waiting for the boss: { who, job, t, request, answer(reply), card }
 const browsing = new Set(); // agents who opened a web page
-const drafts = {}; // agent id or 'office' -> text being spoken right now
+const drafts = {}; // agent id or 'office' -> the reply being spoken right now: { text, step }
 
 let layout = buildLayout(office.plan);
 const ready = (t) => t.status === 'waiting' && t.after.every((id) => !task(id) || task(id).status === 'done');
@@ -627,14 +627,13 @@ async function talkTo(id, text) {
   const past = history(id).slice(0, -1);
   const t = taskOf(id) ?? office.tasks.find((x) => x.to === id && x.status === 'waiting');
   const mine = office.tasks.filter((x) => x.to === id);
-  drafts[id] = '';
-  renderTalk(id);
+  const line = speaking(id, bot);
   const results = mine.filter((x) => x.result).slice(-2).map((x) => `\nYour report on “${x.title}”:\n${x.result.slice(0, 6000)}`).join('');
   const out = await think(a, {
     kind: 'chat', history: past, text, openings: openings(), now: `${situation(a)}${results}${leads(a) ? `\n\n${teamNow()}` : ''}`,
     facts: { doing: sim.status(id, nameOf).doing, task: t && { title: t.title, by: nameOf(t.by), why: t.why, step: t.steps.at(-1) }, waiting: mine.filter((x) => x.status === 'waiting' && x !== t).length },
-  }, { words: text, onText: (e) => { drafts[id] = e.reset ? '' : (drafts[id] ?? '') + e.delta; if (bot) sim.say(bot, drafts[id].slice(-140), 3); renderTalk(id); } });
-  delete drafts[id];
+  }, { words: text, onText: line.hear, onStep: line.step });
+  await line.finish(out.result?.trim());
   if (!agent(id)) return;
   if (out.error) return fail(id, out.error, out.link);
   reply(id, a, out.result.trim() || 'On it.');
@@ -653,18 +652,17 @@ async function tellOffice(text) {
   addLine('office', 'boss', text);
   if (!a) return fail('office', 'Nobody works here yet. Hire someone first.');
   const past = history('office').slice(0, -1);
-  drafts.office = '';
-  renderTalk('office');
   says(a.id, 'Let me think…', 30);
+  const line = speaking('office', sim.bots.get(a.id));
   office.rest = null; // somebody is back
   const out = await think(a, {
     kind: 'plan', departments: deptNames(), history: past, text, openings: openings(),
     now: `${teamNow()}\n\nAll open tasks: ${taskLines(office.tasks.filter((t) => t.status !== 'done').slice(-20))}.${office.goals ? ` The company's goals: ${office.goals}` : ''}`,
-  }, { words: text, onStep: toast });
-  delete drafts.office;
-  says(a.id, '', 0);
+  }, { words: text, onText: line.hear, onStep: toast });
+  if (!out.result) { await line.finish(); says(a.id, '', 0); }
   if (out.error) return fail('office', out.error, out.link);
   const made = handOut(out.result, a, { why: `${boss()} told the office: “${text.slice(0, 400)}”`, asked: text });
+  await line.finish(out.result.reply);
   reply('office', a, out.result.reply || 'Done.');
   if (made.length && !open) show('work');
 }
@@ -889,11 +887,64 @@ function approvalCard(it) {
     all ? h('small', {}, `“For this task” covers ${all}.`) : null));
 }
 
+const talkBox = (id) => (id === 'office' ? $('log') : id === open ? $('talk') : null);
+const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+function fillDraft(el, { text, step }) {
+  if (text) el.innerHTML = markdown(text);
+  else el.replaceChildren(h('span', { class: 'dots' }, step || 'Thinking'));
+  return el;
+}
+/** Only the line being spoken changes, many times a second. */
+function renderDraft(id) {
+  const box = talkBox(id);
+  const el = box?.querySelector('.draft');
+  if (!el || !drafts[id]) return;
+  const stick = atEnd(box);
+  fillDraft(el, drafts[id]);
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+const pieces = new Intl.Segmenter(undefined, { granularity: 'word' });
+/** Shows a reply while it is being written. It arrives in bursts and appears word by word, faster when there is much to catch up on. */
+function speaking(id, bot) {
+  const d = (drafts[id] = { text: '', step: '' });
+  let waiting = [];
+  let empty;
+  let last = performance.now();
+  const add = (text) => waiting.push(...Array.from(pieces.segment(text), (s) => s.segment));
+  const timer = setInterval(() => {
+    const now = performance.now();
+    const n = Math.max(1, Math.round((waiting.length * (now - last)) / 1000));
+    last = now;
+    if (!waiting.length) return empty?.();
+    d.text += waiting.splice(0, n).join('');
+    if (bot) sim.say(bot, d.text.length > 140 ? d.text.slice(-140).replace(/^\S*\s/, '') : d.text, 3); // the end of it, from a whole word on
+    renderDraft(id);
+  }, 35);
+  renderTalk(id);
+  return {
+    hear({ delta = '', reset }) {
+      if (reset) { waiting = []; d.text = ''; renderDraft(id); }
+      add(delta);
+    },
+    /** What they do meanwhile. Long ones are notices about the AI. */
+    step(text) { d.step = text.length < 90 ? text : ''; if (!d.text) renderDraft(id); },
+    /** Resolves when all of it is on screen, or at once when there is nothing to say. */
+    async finish(text) {
+      if (text && !d.text && !waiting.length) add(text); // this AI sent it in one go
+      if (text) await new Promise((done) => (empty = done));
+      clearInterval(timer);
+      if (drafts[id] === d) delete drafts[id];
+      renderTalk(id);
+    },
+  };
+}
+
 function renderTalk(id) {
-  const box = id === 'office' ? $('log') : id === open ? $('talk') : null;
+  const box = talkBox(id);
   if (!box) return;
   const lines = office.chats[id] ?? [];
-  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const stick = atEnd(box);
   const rows = lines.slice(-80).map((l) => {
     const el = h('div', { class: `msg ${l.who}${l.bad ? ' bad' : ''}` });
     // Notes are kept as the agent knows them. "You" there is the agent, so say who for the boss.
@@ -903,12 +954,12 @@ function renderTalk(id) {
     if (l.link) el.append(h('br'), webButton(l.link, 'Open the billing page'));
     return el;
   });
-  if (drafts[id] !== undefined) rows.push(h('div', { class: 'msg agent' }, drafts[id] || h('span', { class: 'dots' }, 'Thinking')));
+  if (drafts[id]) rows.push(fillDraft(h('div', { class: 'msg agent md draft' }), drafts[id]));
   rows.push(...approvals.filter((x) => x.who === id).map(approvalCard));
   if (!rows.length) rows.push(h('div', { class: 'msg note' }, id === 'office' ? '' : `Say hello to ${nameOf(id)}, ask how it is going, or hand over some work.`));
   if (id === 'office') box.replaceChildren(h('div', { class: 'talk' }, rows.slice(-12)));
   else box.replaceChildren(...rows);
-  if (stick || drafts[id] === '') box.scrollTop = box.scrollHeight;
+  if (stick || drafts[id]?.text === '') box.scrollTop = box.scrollHeight;
 }
 
 /** Text box with microphone. Enter sends, Shift+Enter makes a new line. */

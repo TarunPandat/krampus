@@ -38,6 +38,11 @@ else if (args[0] === '-p') { // node --test also starts this file by itself
     const words = JSON.stringify({ strange, good, bad });
     turn(words);
     finish({ result: words });
-  } else if (args.includes('--json-schema')) finish({ structured_output: { asked: JSON.parse(after('--json-schema')) } });
+  } else if (args.includes('--json-schema')) {
+    event({ type: 'message_start', message: { model: 'claude-sonnet-5-6' } });
+    event({ type: 'content_block_start', content_block: { type: 'tool_use', name: 'StructuredOutput' } });
+    for (const json of ['{"rep', 'ly": "On \\', '"it\\"', ', Bo', 'ss.", "tasks": ["Lo', 'go"]}']) event({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: json } });
+    finish({ structured_output: { asked: JSON.parse(after('--json-schema')) } });
+  }
   else finish({ result: JSON.stringify({ system: readFileSync(after('--system-prompt-file'), 'utf8'), effort: after('--effort'), tools: after('--tools'), console: process.env.ANTHROPIC_CONFIG_DIR ?? null, folder: existsSync(after('--system-prompt-file')) }) });
 }

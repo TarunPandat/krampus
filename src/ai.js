@@ -410,14 +410,33 @@ async function runResponses(link, opts) {
 
 const claudeCode = (link, opts) => runClaudeCode(link, opts, (name, input) => useTool(opts.tools, name, input, opts.onStep));
 
+/** What is said in "reply", the first field of a form, while the rest of the form is still being written. */
+export function spoken(json) {
+  const [, words] = json.match(/^[^{]*\{\s*"reply"\s*:\s*"((?:[^"\\]|\\(?:u[\da-f]{4}|[^u]))*)/i) ?? [];
+  try { return JSON.parse(`"${words ?? ''}"`); } catch { return ''; }
+}
+/** Passes on only those words of a form, piece by piece. */
+function onlySpoken(onText) {
+  let all = '';
+  let said = 0;
+  return (delta, reset) => {
+    if (reset) { all = ''; said = 0; return onText('', true); }
+    all += delta;
+    const words = spoken(all);
+    if (words.length > said) onText(words.slice(said));
+    said = words.length;
+  };
+}
+
 /**
  * Tries each connected provider in order. Moves on only when the failure is the provider's
  * (key, limit, outage), never when the boss pressed stop.
  * onBroke(id): that one has no credit left.
- * onText(delta, reset): reset means "forget the text so far, a new answer starts".
+ * onText(delta, reset): reset means "forget the text so far, a new answer starts". With a schema it gets the words of "reply".
  */
 export async function run(links, job) {
   const opts = { onText() {}, onStep() {}, onUsage() {}, onLimits() {}, onBroke() {}, ...job };
+  if (opts.schema) opts.onText = onlySpoken(opts.onText);
   for (const [i, link] of links.entries()) {
     try {
       const how = link.id === 'claude' ? runClaude : link.id === 'claudecode' ? claudeCode : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;

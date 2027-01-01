@@ -28,8 +28,15 @@ export async function check({ page, files, browser }) {
       return names.length;
     })()`, true)} names`,
     'the chief answers': async () => {
-      await page.executeJavaScript('(() => { const t = document.querySelector("#command textarea"); t.value = "Hello?"; t.form.requestSubmit(); })()', true);
-      return see('document.querySelector("#log .msg.agent:not(:has(.dots))")?.innerText', 'The answer');
+      await page.executeJavaScript(`(() => {
+        window.seen = new Set(); // how long the reply was, each time it grew
+        new MutationObserver(() => { const el = document.querySelector('#log .draft:not(:has(.dots))'); if (el) window.seen.add(el.innerText.length); }).observe(document.querySelector('#log'), { childList: true, subtree: true });
+        const t = document.querySelector('#command textarea'); t.value = 'Hello?'; t.form.requestSubmit();
+      })()`, true);
+      const said = await see('document.querySelector("#log .msg.agent:not(.draft)")?.innerText', 'The answer');
+      const steps = await page.executeJavaScript('window.seen.size');
+      if (steps < 2) throw new Error('The answer came all at once instead of word by word.'); // slow computers show several words at a time
+      return `${said} (${steps} pieces)`;
     },
     'HR hires and lets people go': async () => {
       const ask = (words) => page.executeJavaScript(`(() => { const t = document.querySelector('#dock textarea'); t.value = ${JSON.stringify(words)}; t.form.requestSubmit(); })()`, true);
@@ -38,7 +45,7 @@ export async function check({ page, files, browser }) {
       await see('/^12 /.test(document.querySelector("#count").textContent)', 'The new colleague');
       await ask('Fire Raju');
       await see('/^11 /.test(document.querySelector("#count").textContent)', 'The goodbye');
-      return see('[...document.querySelectorAll("#dock .msg.agent")].at(-1)?.innerText.match(/^Raju left the company/)?.[0]', 'The answer');
+      return see('[...document.querySelectorAll("#dock .msg.agent:not(.draft)")].at(-1)?.innerText.match(/^Raju left the company/)?.[0]', 'The answer');
     },
     'every settings screen opens': async () => {
       const names = await page.executeJavaScript('(async () => { document.querySelector("#settings").click(); const names = [...document.querySelectorAll(".settings [role=tab]")].map((b) => b.textContent); for (const n of names) { [...document.querySelectorAll(".settings [role=tab]")].find((b) => b.textContent === n).click(); if (!document.querySelector(".settings [role=tabpanel]").innerText) throw new Error(n); } document.querySelector("#dialog").close(); return names; })()', true);

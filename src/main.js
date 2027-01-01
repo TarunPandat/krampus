@@ -29,7 +29,7 @@ if (CHECKING) {
   Object.assign(process.env, { KRAMPUS_FOLDER: path.join(dir, 'files'), ANTHROPIC_CONFIG_DIR: path.join(dir, 'none') });
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY']) delete process.env[k]; // stays in demo mode, so it costs nothing
   app.commandLine.appendSwitch('use-mock-keychain'); // or macOS asks for your password
-  setTimeout(() => { console.log('FAILED  it took more than two minutes'); app.exit(1); }, 120_000);
+  setTimeout(() => { console.log('FAILED  it took more than four minutes'); app.exit(1); }, 240_000); // longer than the limit in check.js, which can say what was slow
 }
 
 // Computers without a usable graphics card draw the office with the processor. It is called unsafe because of strange websites,

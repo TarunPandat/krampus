@@ -78,9 +78,11 @@ test('planning falls back to the backup AI when Claude refuses the key', async (
   process.env.ANTHROPIC_BASE_URL = down.url;
   t.after(() => delete process.env.ANTHROPIC_BASE_URL);
   const steps = [];
+  let heard = '';
   const out = await plan([claude, { id: 'qwen', name: 'Qwen', key: 'k', model: 'q', baseURL: up.url }], {
-    me: team[0], team, departments: ['Design'], boss: 'Boss', history: [], text: 'Logo please', now: '', onStep: (x) => steps.push(x),
+    me: team[0], team, departments: ['Design'], boss: 'Boss', history: [], text: 'Logo please', now: '', onStep: (x) => steps.push(x), onText: (words) => { heard += words; },
   });
+  assert.equal(heard, 'Ok');
   assert.deepEqual(out, { result: answer, via: 'Qwen' });
   assert.match(steps[0], /did not accept the sign-in or key.*Using Qwen/);
 });
@@ -191,7 +193,9 @@ test('Claude Code: runs the owner’s own program, lends it the tools behind a p
   const { system, ...got } = JSON.parse((await say('hello', { effort: 'low', search: true })).result);
   assert.match(system, /^You are Mei\.\n\n.*scratchpad folder, do not use it/);
   assert.deepEqual(got, { effort: 'low', tools: 'WebSearch', console: null, folder: true });
-  assert.deepEqual((await say('plan it', { schema: { type: 'object' } })).result, { asked: { type: 'object' } });
+  const heard = [];
+  assert.deepEqual((await say('plan it', { schema: { type: 'object' }, onText: (words) => heard.push(words) })).result, { asked: { type: 'object' } });
+  assert.deepEqual(heard, ['On ', '"it"', ', Bo', 'ss.'], 'the reply is heard while the form is still being filled in');
 
   let text = '';
   const used = [];
