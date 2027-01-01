@@ -136,11 +136,26 @@ export function connectionsTab(goTo, openId) {
 // ---------- skills ----------
 let found = null; // skills the boss is looking at but has not added
 
+/** What Claude Code has. Nothing is copied, so what you add or remove there counts here too. */
+function claudes(go) {
+  const all = store.settings.claude ?? [];
+  const again = h('button', { type: 'button', class: 'btn', onclick: async (e) => { const out = await during(e.target, 'Looking…', () => desk.claudeSkills()); if (out) { setSettings(out); go(); } } }, 'Look again');
+  if (!all.length) return h('div', { class: 'row head' }, h('p', { class: 'hint' }, 'Claude Code has no skills on this computer yet.'), again);
+  const list = h('ul', { class: 'docs' });
+  const fill = (words = '') => list.replaceChildren(...all.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(words.toLowerCase())).slice(0, 100).map((s) => h('li', {},
+    h('button', { type: 'button', class: 'plain', onclick: () => read(s, go, true) }, h('b', {}, s.name), h('small', {}, s.description)))));
+  fill();
+  return [
+    h('div', { class: 'row head' }, h('p', { class: 'hint' }, `${all.length} found. Your team looks for one that fits when it starts on something. You can type / and the name in any chat.`), again),
+    h('details', { class: 'link' }, h('summary', {}, 'See them'), h('div', { class: 'in' }, h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search Claude Code skills', oninput: (e) => fill(e.target.value) }), list)),
+  ];
+}
+
 export function skillsTab(goTo) {
   const go = () => goTo('skills');
   const { skills } = store.settings.outside;
   const change = async (data) => { const out = await desk.changeSkill(data); if (out.error) toast(out.error); else setSettings(out); };
-  const at = h('input', { placeholder: 'https://github.com/anthropics/skills', 'aria-label': 'GitHub link', spellcheck: 'false', required: true });
+  const at = h('input', { placeholder: 'https://github.com/anthropics/skills', 'aria-label': 'Link from GitHub or skills.sh', spellcheck: 'false', required: true });
   const look = async (button, call, data) => { const out = await during(button, 'Looking…', () => desk[call](data)); if (out?.found) { found = out.found; go(); } };
   const search = h('button', { class: 'btn go' }, 'Look');
 
@@ -167,18 +182,22 @@ export function skillsTab(goTo) {
   return [
     h('p', { class: 'hint' }, 'A skill is a folder with a SKILL.md that teaches one kind of work, in the same open format Claude uses. People look at it when a task needs it.'),
     skills.length ? h('ul', { class: 'docs' }, skills.map(row)) : null,
-    h('h3', {}, 'Add skills from GitHub'),
+    h('h3', {}, 'Add skills from a link'),
     h('form', { class: 'row inline', onsubmit: (e) => { e.preventDefault(); look(search, 'findSkills', { link: at.value }); } }, at, search),
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn', onclick: (e) => look(e.target, 'pickSkills') }, 'From a folder on this computer'),
       h('button', { type: 'button', class: 'btn', onclick: () => write(go) }, 'Write one yourself')),
+    h('p', { class: 'hint' }, 'You can also say “install this skill” with the link in any chat. Your team writes skills of its own when it learns how to do something new.'),
+    h('h3', {}, 'From Claude Code'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: store.settings.fromClaude !== false, onchange: async (e) => { const out = await desk.configure({ fromClaude: e.target.checked }); if (out.error) return toast(out.error); setSettings(out); go(); } }), 'Use the skills and commands that are installed in Claude Code'),
+    store.settings.fromClaude === false ? null : claudes(go),
   ].filter(Boolean);
 }
 
-async function read(s, go) {
-  const { text, files, error } = await desk.readSkill({ name: s.name });
+async function read(s, go, claude = false) {
+  const { text, files, error } = await desk.readSkill({ name: s.name, claude });
   openDialog(wide(h('div', { class: 'row head' }, h('h2', {}, s.name), h('button', { type: 'button', class: 'btn', onclick: go }, 'Back')),
-    h('p', { class: 'hint path' }, `From: ${s.source}${files?.length > 1 ? `. Files: ${files.join(', ')}` : ''}`), h('pre', { class: 'page', tabindex: 0 }, error ?? text)), 'wide');
+    h('p', { class: 'hint path' }, `From: ${claude ? 'Claude Code' : s.source}${files?.length > 1 ? `. Files: ${files.join(', ')}` : ''}`), h('pre', { class: 'page', tabindex: 0 }, error ?? text)), 'wide');
 }
 function write(go) {
   const err = h('p', { class: 'err', role: 'alert', hidden: true });

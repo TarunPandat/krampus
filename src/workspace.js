@@ -2,10 +2,13 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { read as textOf } from './library.js';
 import { SECRET } from './rules.js';
 
 const MAX_BYTES = 2_000_000;
 const MAX_LINES = 2000;
+const MAX_DOCUMENT = 60_000_000; // Word, Excel, PowerPoint and PDF files
+const DOCUMENT = /\.(pdf|docx|xlsx|pptx|odt|ods|odp)$/i;
 const PICTURES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const HEAVY = new Set(['node_modules', '.git', '.hg', '.svn', '.venv', 'venv', '__pycache__', '.next', '.cache', 'target', '.DS_Store']);
 const tidy = (p) => p.split(path.sep).join('/');
@@ -18,6 +21,9 @@ async function real(target) {
 }
 
 export class Workspace {
+  /** Makes a picture small enough for an AI: { media, data } or null to leave it as it is. main.js knows how. */
+  shrink = () => null;
+
   /**
    * places() gives what the boss shared: [{ path, write }]. closed(path) is true for places that are never open, such as this app's own data.
    * backups is a folder for the earlier versions of the boss's files.
@@ -59,16 +65,33 @@ export class Workspace {
     return rel;
   }
 
+  /** Keeps a file the boss gave, next to others with the same name. Returns its path. */
+  async keep(folder, name, bytes) {
+    const clean = path.basename(name.replaceAll('\\', '/')).replace(/[^\p{L}\p{N} ._()-]/gu, '_').replace(/^\.+/, '').slice(-120) || 'file';
+    const { name: stem, ext } = path.parse(clean);
+    for (let n = 1; ; n++) {
+      const { full, rel } = await this.resolve(path.join(folder, n > 1 ? `${stem} ${n}${ext}` : clean), { write: true });
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      try { await fs.writeFile(full, bytes, { flag: 'wx' }); return rel; } catch (err) { if (err.code !== 'EEXIST') throw err; }
+    }
+  }
+
   /** Text, or { text, images } for a picture. */
   async read(name, from = 1, lines = MAX_LINES) {
     const { full } = await this.resolve(name);
     const { size } = await fs.stat(full);
     const media = PICTURES[path.extname(full).toLowerCase()];
-    if (size > (media ? 5_000_000 : MAX_BYTES)) throw new Error('That file is too big to read.');
+    const document = DOCUMENT.test(full);
+    if (size > (media || document ? MAX_DOCUMENT : MAX_BYTES)) throw new Error('That file is too big to read.');
     const data = await fs.readFile(full);
-    if (media) return { text: `The picture ${name}`, images: [{ media, data: data.toString('base64') }] };
-    if (data.subarray(0, 8000).includes(0)) throw new Error('That is not a text file.');
-    const all = data.toString('utf8').split('\n');
+    if (media) {
+      const small = this.shrink(data);
+      if (!small && size > 5_000_000) throw new Error('That picture is too big to look at.');
+      return { text: `The picture ${name}`, images: [small ?? { media, data: data.toString('base64') }] };
+    }
+    if (!document && data.subarray(0, 8000).includes(0)) throw new Error('That is not a text file.');
+    const text = document ? await textOf(full, data, () => { throw new Error('That is a scan without any text in it.'); }) : data.toString('utf8');
+    const all = text.split('\n');
     if (from <= 1 && all.length <= lines) return all.join('\n');
     return `${all.slice(from - 1, from - 1 + lines).join('\n')}\n[Lines ${from} to ${Math.min(all.length, from - 1 + lines)} of ${all.length}]`;
   }

@@ -28,7 +28,7 @@ export class Sim {
    * gossip(id, mateId) may return something real to say during a chat.
    */
   constructor({ layout, next = () => null, startWork = () => {}, onLeft = () => {}, gossip = () => null, rng = Math.random }) {
-    Object.assign(this, { layout, next, startWork, onLeft, gossip, rng, now: 0, bots: new Map() });
+    Object.assign(this, { layout, next, startWork, onLeft, gossip, rng, now: 0, bots: new Map(), served: new Map(), eaten: [] }); // served: who ('boss' or an id) -> the food in front of them
   }
 
   between([a, b]) { return a + (b - a) * this.rng(); }
@@ -94,8 +94,8 @@ export class Sim {
 
   /**
    * Sends someone somewhere, even in the middle of work: their thinking carries on while they walk.
-   * Each step: { to, label, say?, secs?, prop?, mood?, onArrive?, wait?, lost? }
-   * to is { person: id } | { room: id } | { boss: true } | { kind: 'coffee' }.
+   * Each step: { to, label, say?, secs?, prop?, mood?, moves?, together?, onArrive?, wait?, lost? }
+   * to is { person: id } | { room: id } | { boss: true } | { kind: 'coffee' } | { here: true }, a free place close by.
    * wait() keeps them there while true, up to 45 seconds. lost() is called when there is no way to get there.
    */
   errand(id, ...steps) { this.bots.get(id)?.errands.push(...steps); }
@@ -131,6 +131,7 @@ export class Sim {
     };
     if (to.boss) return this.free('boss')[0] ?? beside(layout.entrance);
     if (to.kind) return this.free(to.kind)[0];
+    if (to.here) return beside(bot);
     if (to.room) {
       const room = layout.rooms.find((r) => r.id === to.room);
       const visits = this.free('visit').filter((s) => s.room === to.room);
@@ -289,6 +290,11 @@ export class Sim {
 
   tick(dt) {
     this.now += dt;
+    while (this.eaten[0]?.at < this.now) {
+      const { to, foods } = this.eaten.shift();
+      const left = this.served.get(to)?.filter((f) => !foods.includes(f));
+      if (left?.length) this.served.set(to, left); else this.served.delete(to);
+    }
     for (const bot of [...this.bots.values()]) {
       for (const b of Object.values(BREAKS)) bot.needs[b.need] = Math.min(1, bot.needs[b.need] + dt / b.every);
       if (bot.say && this.now > bot.sayUntil) bot.say = '';
@@ -337,6 +343,14 @@ export class Sim {
       bot.x += (dx / dist) * step;
       bot.z += (dz / dist) * step;
     }
+  }
+
+  /** Puts food in front of somebody, or of the boss. It is eaten after a while. */
+  serve(to, foods) {
+    const old = this.served.get(to) ?? [];
+    const all = [...old, ...foods].slice(-4);
+    this.served.set(to, all);
+    this.eaten.push({ at: this.now + 150, to, foods });
   }
 
   /** What to tell the boss: { doing, place }. nameOf turns an id into a name. */

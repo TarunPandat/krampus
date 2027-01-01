@@ -4,13 +4,18 @@ import { World } from './world.js';
 import { buildLayout, fromTemplate, hasDesks, roomName, withRoom } from './plan.js';
 import { ROLES, NAMES, FIRST_TEAM, isRunner, verdict } from './roles.js';
 import { markdown } from './markdown.js';
-import { listen, stopListening, isListening, speak } from './voice.js';
+import { isListening, listen, speak, stopListening, talker } from './voice.js';
 import { $, EFFORTS, ICON, LANGUAGES, cancel, closeDialog, configure, confirmDialog, connected, desk, field, h, mainAI, modelName, money, notify, openDialog, options, setSettings, sheet, short, store, toast, webButton } from './ui.js';
 import { HAIR, SKINS } from './human.js';
 import { openCompany } from './company.js';
-import { applyLook, openSettings, refreshSettings } from './settings.js';
+import { THEMES, applyLook, openSettings, refreshSettings } from './settings.js';
+import { COMMANDS, ELSEWHERE, commandNamed, matching, split } from './commands.js';
+import { foodNamed, isDrink } from './food.js';
+import { BEAT, tidyMoves } from './moves.js';
+import { lasting, runningList } from './running.js';
+import { AT_ONCE, reason, report, spare, workload } from './staffing.js';
 import { openPlanner } from './planner.js';
-import { openLibrary } from './shelf.js';
+import { SOUND, openLibrary, written } from './shelf.js';
 
 const uid = () => crypto.randomUUID().slice(0, 8);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -32,6 +37,7 @@ for (const t of office.tasks) {
     Object.assign(t, loaded.auto === false ? { status: 'stopped', error: 'Krampus was closed before this finished.', question: null } : { status: 'waiting', question: null });
   }
 }
+office.team.forEach((a) => (a.since ??= Date.now()));
 let saving;
 const save = () => { clearTimeout(saving); saving = setTimeout(() => desk.save(office), 400); };
 
@@ -172,7 +178,7 @@ function hire({ name, role, dept, brief, brain = 'auto', effort = '', lead = fal
   if (freeDesks(dept) < 1) giveRoom(dept);
   name = (name || '').trim();
   if (!name || byName(name) || name.toLowerCase() === boss().toLowerCase()) name = freeName();
-  const a = { id, name, role, dept, brief: brief?.trim() || known?.brief || '', brain, effort, lead, hair, skin };
+  const a = { id, name, role, dept, brief: brief?.trim() || known?.brief || '', brain, effort, lead, hair, skin, since: Date.now() };
   office.team.push(a);
   if (!seat(a, false)) { // someone who was let go is still packing up
     office.team.pop();
@@ -207,9 +213,10 @@ function bringBack(id) {
 }
 
 // ---------- tasks ----------
+const enclosed = (files) => (files?.length ? `(Files from ${boss()}, open them with read_file: ${files.map((f) => f.path).join(', ')})` : '');
 /** by: 'boss' or an agent's id. why: the reason, in the words it was given. asked: the boss's own words that led to it. */
-function addTask({ title, brief, to, after = [], by = 'boss', why = '', asked = '' }) {
-  const t = { id: uid(), title: title.trim(), brief: brief.trim(), to, after, by, why, asked, status: 'waiting', steps: [], at: Date.now() };
+function addTask({ title, brief, to, after = [], by = 'boss', why = '', asked = '', files = [] }) {
+  const t = { id: uid(), title: title.trim(), brief: `${brief.trim()}${files.length ? `\n\n${enclosed(files)}` : ''}`, to, after, by, why, asked, status: 'waiting', steps: [], at: Date.now() };
   office.tasks.push(t);
   changed();
   return t;
@@ -238,6 +245,7 @@ async function startWork(id, taskId) {
     inputs: t.after.map(task).filter(Boolean).map((x) => ({ title: x.title, from: nameOf(x.to), result: x.result })),
   }, { task: t, onStep: (text) => { t.steps.push(text); if (text.startsWith('Opening ')) browsing.add(id); if (t.steps.length > 200) t.steps.shift(); changed(); } });
   t.question = null;
+  t.ended = Date.now();
   questions.delete(t.id);
   if (out.stopped) t.status = 'stopped';
   else if (out.error) Object.assign(t, { status: 'failed', error: out.error, link: out.link });
@@ -272,7 +280,7 @@ function answerTask(t, text) {
 }
 
 /** Lets someone think: one job for the AI, with their progress and everything they do in the office. */
-async function think(a, data, { task: t = null, words = '', onText, onStep } = {}) {
+async function think(a, data, { task: t = null, words = '', files = [], onText, onStep } = {}) {
   const id = data.id ?? uid();
   live.set(id, async (e) => {
     if (e.type === 'text') onText?.(e);
@@ -280,10 +288,10 @@ async function think(a, data, { task: t = null, words = '', onText, onStep } = {
     if (e.type === 'usage') setSettings({ usage: e.usage });
     if (e.type !== 'call') return;
     let out;
-    try { out = { text: await ACTIONS[e.name](e.input, { a, t, words, job: id }) }; } catch (err) { out = { error: err.message }; }
+    try { out = { text: await ACTIONS[e.name](e.input, { a, t, words, files, job: id }) }; } catch (err) { out = { error: err.message }; }
     desk.answer({ id, call: e.call, ...out });
   });
-  const out = await desk.job({ ...data, id, brain: a.brain, effort: a.effort, me: card(a), team: roster(), leads: leads(a), asked: words || t?.asked });
+  const out = await desk.job({ ...data, id, brain: a.brain, effort: a.effort, me: card(a), team: roster(), leads: leads(a), notes: [...(office.notes ?? []), ...(a.notes ?? [])], asked: words || t?.asked });
   live.delete(id);
   for (const x of approvals.filter((y) => y.job === id)) x.answer({ ok: false }, true);
   return out;
@@ -318,8 +326,8 @@ function welcome(p, by, why = '') {
   toast(`${p.name} joined ${p.dept} as ${p.role}.`);
 }
 
-/** by lets people go, because the boss said so. Nobody leaves when one of the names is wrong. */
-function dismiss(names, by, why = '') {
+/** by lets people go, because the boss said so, or own: because there is no work for them. Nobody leaves when one of the names is wrong. */
+function dismiss(names, by, why = '', own = false) {
   const who = [...new Set(names.map((name) => colleague(by, name)))];
   for (const p of who) {
     says(p.id, 'Goodbye, everyone!', 6);
@@ -327,22 +335,28 @@ function dismiss(names, by, why = '') {
   }
   const all = new Intl.ListFormat('en').format(who.map((p) => p.name));
   addLine('office', 'note', `${by.name} let ${all} go.${why ? ` Why: ${why}` : ''} You can bring them back under Company, People.`);
-  addLine(by.id, 'note', `You let ${all} go because ${boss()} told you to.`);
+  addLine(by.id, 'note', own ? `You let ${all} go. ${why}` : `You let ${all} go because ${boss()} told you to.`);
   return all;
+}
+
+/** Brings new people in. Returns who came: the name that was asked for, in small letters, and their id. They may get another name when theirs is taken. */
+function takeOn(hires, a, own) {
+  const came = {};
+  for (const p of hires) {
+    try {
+      if ((own || store.settings.hiring !== false) && !openings()) throw new Error(`Nobody else can be hired: the company is at the ${store.settings.maxPeople ?? 30} people you allow. Change it under Company.`);
+      const joined = hire(p);
+      came[p.name.toLowerCase()] = joined.id;
+      welcome(joined, a, p.why);
+    } catch (err) { fail('office', err.message); break; }
+  }
+  return came;
 }
 
 /** Turns a plan into new people and tasks, and says goodbye to those who leave. own: nobody asked for it, so the limits for the team's own decisions count. */
 function handOut({ hires = [], tasks = [], leavers = [] }, a, why, own = false) {
   if (leavers.length && !own) try { dismiss(leavers, a); } catch (err) { fail('office', err.message); }
-  const renamed = {}; // a hire may get another name when theirs is taken
-  for (const p of hires) {
-    try {
-      if ((own || store.settings.hiring !== false) && !openings()) throw new Error(`Nobody else can be hired: the company is at the ${store.settings.maxPeople ?? 30} people you allow. Change it under Company.`);
-      const joined = hire(p);
-      renamed[p.name.toLowerCase()] = joined.id;
-      welcome(joined, a);
-    } catch (err) { fail('office', err.message); break; }
-  }
+  const renamed = takeOn(hires, a, own);
   const made = [];
   for (const t of tasks) {
     try { if (own) countOwn(); } catch { break; }
@@ -395,6 +409,43 @@ setInterval(() => {
   lookAhead();
 }, 5000);
 
+// ---------- the right number of people ----------
+let weighing = false;
+const staffer = () => office.team.find((x) => x.dept === 'HR' && x.lead) ?? office.team.find((x) => x.dept === 'HR') ?? chief();
+/** Krampus counts who has too much to do and who has nothing. HR, or the chief, then moves work, hires and lets people go. asked: the boss wants it now. */
+async function checkTeam(asked = false) {
+  const a = staffer();
+  if (weighing || !a || (!asked && (store.settings.auto === false || store.settings.staffing === false || !mainAI()))) return;
+  const keep = (x) => x === a || x === chief();
+  const look = () => workload(office.team, office.tasks, ready);
+  const loads = look();
+  const why = reason(loads, office.tasks, { keep, openings: openings(), last: office.checked });
+  if (!why && !asked) return;
+  office.checked = { ...office.checked, ...(asked ? { crowded: Date.now(), spare: Date.now() } : { [why]: Date.now() }) };
+  const least = asked ? 0 : undefined;
+  weighing = true;
+  says(a.id, 'Let me see who has too much to do, and who has nothing.', 8);
+  const out = await think(a, { kind: 'staff', departments: deptNames(), openings: openings(), may: spare(loads, keep, least).map((x) => x.name), now: `${report(loads)}${office.goals ? `\n\nThe company's goals: ${office.goals}` : ''}` });
+  weighing = false;
+  if (out.stopped) return;
+  if (out.error) return asked ? fail('office', out.error, out.link) : undefined;
+  const { reply: words, hires, moves, leavers } = out.result;
+  const came = takeOn(hires, a, true);
+  for (const { task: title, to } of moves) {
+    const t = office.tasks.find((x) => x.status === 'waiting' && x.title.toLowerCase() === title.trim().toLowerCase());
+    const p = agent(came[to.toLowerCase()]) ?? byName(to);
+    if (!t || !p || t.to === p.id) continue;
+    addLine('office', 'note', `“${t.title}” goes from ${nameOf(t.to)} to ${p.name}.`);
+    t.to = p.id;
+  }
+  const may = spare(look(), keep, least); // somebody may have got work in the meantime
+  const going = leavers.filter((l) => may.includes(byName(l.name))).slice(0, AT_ONCE);
+  for (const l of going) dismiss([l.name], a, l.why, true);
+  if (asked || Object.keys(came).length || going.length || moves.length) { $('log').hidden = false; reply('office', a, words); }
+  changed();
+}
+setInterval(checkTeam, 60_000);
+
 const ACTIONS = {
   /** Something critical. The answer goes back as JSON to the part of the app that guards it. */
   approve(request, { a, t, job }) {
@@ -414,7 +465,7 @@ const ACTIONS = {
       if (bot) bot.asking = true;
       says(a.id, `Is this OK? ${request.what}`, 12);
       notify(`${a.name} needs your OK`, request.what);
-      if (store.settings.speak) speak(`${request.what}. Is that OK?`, a.name, LANGUAGES[store.settings.language]);
+      if (store.settings.speak || onCall?.chat === a.id) speak(`${request.what}. Is that OK?`, a.name, LANGUAGES[store.settings.language]);
       changed();
       renderTalk(a.id);
     });
@@ -441,7 +492,7 @@ const ACTIONS = {
     return `${dismiss(who, a, why)} left the company just now. ${boss()} can bring them back under Company, People.`;
   },
 
-  create_task({ title, brief, assignee, after = [] }, { a, words, t }) {
+  create_task({ title, brief, assignee, after = [] }, { a, words, files, t }) {
     const to = byName(assignee);
     if (!to) throw new Error(`Nobody called ${assignee} works here.`);
     const first = after.map((name) => {
@@ -450,7 +501,7 @@ const ACTIONS = {
       return found.id;
     });
     if (!words) countOwn();
-    addTask({ title, brief, to: to.id, after: first, by: to === a ? 'boss' : a.id, why: words ? `${boss()} said: “${words.slice(0, 400)}”` : t ? `It is part of “${t.title}”.` : '', asked: words || t?.asked });
+    addTask({ title, brief, files, to: to.id, after: first, by: to === a ? 'boss' : a.id, why: words ? `${boss()} said: “${words.slice(0, 400)}”` : t ? `It is part of “${t.title}”.` : '', asked: words || t?.asked });
     return `Added to the board for ${to.name}. ${to === a ? 'You start it when you are back at your desk.' : `${to.name} starts it when free.`}`;
   },
 
@@ -497,21 +548,61 @@ const ACTIONS = {
     return `${giver.name} says: ${reply} Your new task is “${title}”. Why: ${why} You start it when you are back at your desk.`;
   },
 
-  bring({ thing }, { a }) {
-    need('boss', 'boss’s office');
-    const paper = /file|report|folder|paper|document|print/i.test(thing);
-    if (!paper) need('coffee', 'cafeteria');
-    const what = `${/^(an?|the|some|your|my) /i.test(thing) ? '' : 'the '}${thing}`;
-    if (!paper) sim.errand(a.id, { to: { kind: 'coffee' }, label: `Getting ${what} for you`, secs: 5, mood: 'stand', prop: null });
-    sim.errand(a.id, {
-      to: { boss: true }, label: `Bringing you ${what}`, say: `Here you are, ${boss()}: ${thing.replace(/^(an?|the|some) /i, '')}.`, secs: 7, prop: paper ? 'folder' : 'mug', mood: 'stand',
-      onArrive: () => { addLine(a.id, 'note', `Brought you ${what}.`); toast(`${a.name} is in your office with ${what}.`); },
-      lost: () => addLine(a.id, 'note', `Could not get to your office with ${what}.`),
-    });
-    return `You are on your way ${paper ? 'to' : 'to the coffee counter, and then to'} the boss's office. It takes a minute, so it is not there yet.`;
+  /** What people learn stays: for themselves in their own notes, for everyone in the office's. */
+  remember({ note, everyone, instead_of: old }, { a }) {
+    const same = (x) => x.toLowerCase() === (old ?? '').trim().toLowerCase();
+    for (const who of [office, a]) who.notes = (who.notes ?? []).filter((x) => !same(x));
+    const text = note.trim().replace(/\s+/g, ' ').slice(0, 400);
+    if (text) {
+      const who = everyone ? office : a;
+      who.notes = [...who.notes.filter((x) => x !== text), text].slice(-80);
+    }
+    save();
+    return text ? `${everyone ? 'Everyone here' : 'You'} will remember that.` : 'Forgotten.';
   },
 
-  go_to({ place }, { a }) {
+  perform({ name, moves, seconds, place, others = [] }, { a }) {
+    const title = name.trim().slice(0, 60) || 'dance';
+    const known = (office.routines ??= {});
+    const steps = tidyMoves(moves).length ? tidyMoves(moves) : known[title.toLowerCase()];
+    if (!steps) throw new Error(`Nobody here knows “${title}” yet. Make it up from the moves.`);
+    const crew = [a, ...others.map((who) => colleague(a, who))];
+    const cabin = layout.spots.find((s) => s.kind === 'boss');
+    if (place === 'boss' && !cabin) need('boss', 'boss’s office');
+    delete known[title.toLowerCase()];
+    office.routines = Object.fromEntries([...Object.entries(known), [title.toLowerCase(), steps]].slice(-60)); // the newest last
+    const secs = Math.max(steps.reduce((n, m) => n + m.beats, 0) * BEAT, Math.min(60, Math.max(4, seconds || 15)));
+    for (const p of crew) {
+      const to = place !== 'boss' ? { here: true } : p === a ? { boss: true } : { room: cabin.room };
+      sim.errand(p.id, { to, label: `Doing ${title}`, mood: 'dance', moves: steps, together: crew.length > 1, secs });
+    }
+    save();
+    return `${crew.length > 1 ? 'You all start' : 'You start'} as soon as you ${place === 'boss' ? 'get to the boss’s office' : 'have some room'}, for ${Math.round(secs)} seconds. ${boss()} can watch it in the office.`;
+  },
+
+  bring({ things, to }, { a }) {
+    const list = things.slice(0, 4).filter((x) => x.name.trim());
+    if (!list.length) throw new Error('Say what to bring.');
+    const mate = to && !/^(the )?boss$/i.test(to.trim()) ? colleague(a, to) : null;
+    if (!mate) need('boss', 'boss’s office');
+    const food = list.filter((x) => !/\b(files?|reports?|folders?|papers?|documents?|print\w*)\b/i.test(x.name)).map((x) => foodNamed(x.name.trim().slice(0, 60), x.look));
+    if (food.length) need('coffee', 'cafeteria');
+    const what = new Intl.ListFormat('en').format(list.map((x) => `${/^(an?|the|some|your|my) /i.test(x.name) ? '' : 'the '}${x.name}`));
+    const who = mate ? mate.name : 'you';
+    if (food.length) sim.errand(a.id, { to: { kind: 'coffee' }, label: `Getting ${what} for ${who}`, secs: food.every(isDrink) ? 5 : 8, mood: 'stand', prop: null });
+    sim.errand(a.id, {
+      to: mate ? { person: mate.id } : { boss: true }, label: `Bringing ${who} ${what}`, say: `Here you are, ${mate ? mate.name : boss()}: ${what.replace(/\b(an?|the|some) /gi, '')}.`, secs: 7, prop: food.length ? null : 'folder', food: food.length ? food : null, mood: 'stand',
+      onArrive() {
+        if (food.length) sim.serve(mate ? mate.id : 'boss', food);
+        addLine(a.id, 'note', `Brought ${who} ${what}.`);
+        if (!mate) toast(`${a.name} is in your office with ${what}.`);
+      },
+      lost: () => addLine(a.id, 'note', `Could not get to ${mate ? mate.name : 'your office'} with ${what}.`),
+    });
+    return `You are on your way ${food.length ? 'to the cafeteria counter, and then to' : 'to'} ${mate ? mate.name : 'the boss’s office'}. It takes a minute, so it is not there yet.`;
+  },
+
+  go_to({ place, having }, { a }) {
     const p = place.trim();
     const mate = byName(p);
     const bot = sim.bots.get(a.id);
@@ -536,7 +627,8 @@ const ACTIONS = {
     if (rest && !(room && hasDesks(room))) {
       const [, kind, where, label, step] = rest;
       need(kind, where);
-      sim.errand(a.id, { to: { kind }, label, ...step });
+      const food = having?.trim() && ['lunch', 'coffee'].includes(kind) ? [foodNamed(having.trim().slice(0, 60))] : null;
+      sim.errand(a.id, { to: { kind }, label: food ? `Having ${food[0].name}` : label, ...step, ...(food && { food, prop: null }) });
       if (kind === 'toilet') sim.errand(a.id, { to: { kind: 'sink' }, label: 'Washing hands', mood: 'wash', secs: 3 });
       return `You are on your way there now (${label.toLowerCase()}).`;
     }
@@ -575,16 +667,16 @@ const ACTIONS = {
     says(a.id, question, 12);
     addLine(a.id, 'agent', question);
     notify(`${a.name} has a question`, question);
-    if (store.settings.speak) speak(question, a.name, LANGUAGES[store.settings.language]);
+    if (store.settings.speak || onCall?.chat === a.id) speak(question, a.name, LANGUAGES[store.settings.language]);
     changed();
     return new Promise((done) => questions.set(t.id, done));
   },
 };
 
 // ---------- talking ----------
-function addLine(id, who, text, taskId) {
+function addLine(id, who, text, taskId, files) {
   const lines = (office.chats[id] ??= []);
-  lines.push({ who, text, ...(taskId && { task: taskId }) });
+  lines.push({ who, text, ...(taskId && { task: taskId }), ...(files?.length && { files }) });
   if (lines.length > 300) lines.splice(0, lines.length - 300);
   save();
   renderTalk(id);
@@ -592,7 +684,7 @@ function addLine(id, who, text, taskId) {
 const history = (id) => {
   const lines = (office.chats[id] ?? []).filter((l) => l.text.trim() && !l.bad).slice(-30);
   while (lines.length && lines[0].who === 'agent') lines.shift(); // a conversation starts with somebody else
-  return lines.map((l) => (l.who === 'agent' ? { role: 'assistant', content: l.text } : { role: 'user', content: l.who === 'note' ? `<event>${l.text}</event>` : l.text }));
+  return lines.map((l) => (l.who === 'agent' ? { role: 'assistant', content: l.text } : { role: 'user', content: l.who === 'note' ? `<event>${l.text}</event>` : [l.text, enclosed(l.files)].filter(Boolean).join('\n\n') }));
 };
 /** link: the page where the boss can put it right. */
 function fail(id, text, link) {
@@ -612,60 +704,264 @@ function situation(a) {
   const wants = approval(a.id)?.request;
   const some = [...mine.filter((t) => ['working', 'asking', 'waiting'].includes(t.status)), ...mine.filter((t) => ['done', 'stopped', 'failed'].includes(t.status)).slice(-4)];
   return `It is ${new Date().toLocaleString('en', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}. You are: ${s.doing[0].toLowerCase()}${s.doing.slice(1)}${s.place ? ` (${s.place})` : ''}.${wants ? `\nYou asked ${boss()} for permission: ${wants.what}${wants.detail ? ` (${wants.detail.slice(0, 300)})` : ''}. You wait until they say yes or no, or press a button.` : ''}
+${office.routines ? `\nMovements the team knows: ${Object.keys(office.routines).join(', ')}.` : ''}
 Your tasks:
 ${some.map((t) => `- “${t.title}”: ${LABEL[t.status].toLowerCase()}${t.status === 'working' ? `, now ${t.steps.at(-1) ?? 'getting started'}` : ''}. Given to you by ${nameOf(t.by)} ${ago(t.at)}.${t.why ? ` Why: ${t.why}` : ' No reason was given.'} What to do: ${t.brief.slice(0, 500)}${t.error ? ` ${t.error}` : ''}`).join('\n') || '- none'}`;
 }
 
-async function talkTo(id, text) {
+/** One answer at a time in each chat. What you send meanwhile waits for its turn. */
+const turns = new Map(); // chat -> { id: the job that answers now, queue: what comes after it }
+/** They wait for your word, so it cannot wait itself. */
+const awaited = (chat) => approval(chat) || office.tasks.some((t) => t.to === chat && t.status === 'asking');
+async function tell(chat, text, files = []) {
+  const now = turns.get(chat);
+  if (now && !awaited(chat)) { now.queue.push({ text, files }); return renderTalk(chat); }
+  const answer = (x, id) => (chat === 'office' ? tellOffice(x.text, x.files, id) : agent(chat) && talkTo(chat, x.text, x.files, id));
+  if (now) return answer({ text, files }, uid());
+  const turn = { queue: [{ text, files }] };
+  turns.set(chat, turn);
+  try {
+    while (turn.queue.length) {
+      turn.id = uid();
+      const next = turn.queue.shift();
+      drawBoxes();
+      await answer(next, turn.id);
+    }
+  } finally { turns.delete(chat); drawBoxes(); }
+}
+/** In a live voice chat they say it while they write it. */
+const voiceFor = (chat, a) => (onCall?.chat === chat ? (onCall.voice = talker(a.name, LANGUAGES[store.settings.language], () => { if (onCall) { onCall.state = 'Speaking. Press to interrupt'; drawBoxes(); } })) : null);
+/** The answer was stopped. What was said so far stays. */
+function cutOff(chat, line) {
+  const said = line.soFar();
+  if (said) addLine(chat, 'agent', `${said} …`);
+  addLine(chat, 'note', 'You stopped this answer.');
+}
+
+/** What somebody knows in a chat. */
+function knows(a) {
+  const mine = office.tasks.filter((x) => x.to === a.id);
+  const t = taskOf(a.id) ?? mine.find((x) => x.status === 'waiting');
+  const results = mine.filter((x) => x.result).slice(-2).map((x) => `\nYour report on “${x.title}”:\n${x.result.slice(0, 6000)}`).join('');
+  return {
+    openings: openings(), now: `${situation(a)}${results}${leads(a) ? `\n\n${teamNow()}` : ''}`,
+    facts: { doing: sim.status(a.id, nameOf).doing, task: t && { title: t.title, by: nameOf(t.by), why: t.why, step: t.steps.at(-1) }, waiting: mine.filter((x) => x.status === 'waiting' && x !== t).length },
+  };
+}
+/** Something in the office itself, such as bringing food or a dance. They do it with what they can do in their own chat. */
+async function runErrand({ who, what }) {
+  const a = byName(who);
+  if (!a) return;
+  const past = history(a.id);
+  addLine(a.id, 'note', `${boss()} asked for this in the office chat: ${what}`);
+  const out = await think(a, { kind: 'chat', history: past, text: what, ...knows(a) });
+  if (!agent(a.id) || out.stopped) return;
+  if (out.error) fail(a.id, out.error, out.link);
+  else reply(a.id, a, out.result.trim() || 'On it.');
+}
+
+async function talkTo(id, text, files, job) {
   const a = agent(id);
   const bot = sim.bots.get(id);
   const asking = office.tasks.find((t) => t.to === id && t.status === 'asking');
-  addLine(id, 'boss', text);
+  addLine(id, 'boss', text, null, files);
   const said = approval(id) ? verdict(text) : null;
   if (said !== null) return approval(id).answer(said ? { ok: true } : { ok: false, words: /\s/.test(text.trim()) ? text : '' });
-  if (asking && !/\?\s*$/.test(text)) return answerTask(asking, text); // a question back is answered first
+  if (asking && !/\?\s*$/.test(text)) return answerTask(asking, [text, enclosed(files)].filter(Boolean).join('\n\n')); // a question back is answered first
   const past = history(id).slice(0, -1);
-  const t = taskOf(id) ?? office.tasks.find((x) => x.to === id && x.status === 'waiting');
-  const mine = office.tasks.filter((x) => x.to === id);
   const line = speaking(id, bot);
-  const results = mine.filter((x) => x.result).slice(-2).map((x) => `\nYour report on “${x.title}”:\n${x.result.slice(0, 6000)}`).join('');
-  const out = await think(a, {
-    kind: 'chat', history: past, text, openings: openings(), now: `${situation(a)}${results}${leads(a) ? `\n\n${teamNow()}` : ''}`,
-    facts: { doing: sim.status(id, nameOf).doing, task: t && { title: t.title, by: nameOf(t.by), why: t.why, step: t.steps.at(-1) }, waiting: mine.filter((x) => x.status === 'waiting' && x !== t).length },
-  }, { words: text, onText: line.hear, onStep: line.step });
+  const voice = voiceFor(id, a);
+  const out = await think(a, { id: job, kind: 'chat', history: past, text: asSaid(text), attached: files.map((f) => f.path), ...knows(a) }, { words: text, files, onText: (e) => { line.hear(e); voice?.hear(e); }, onStep: line.step });
+  voice?.finish(out.result);
   await line.finish(out.result?.trim());
   if (!agent(id)) return;
+  if (out.stopped) return cutOff(id, line);
   if (out.error) return fail(id, out.error, out.link);
-  reply(id, a, out.result.trim() || 'On it.');
+  reply(id, a, out.result.trim() || 'On it.', line.used);
 }
 
-function reply(chat, a, text) {
+/** used: what they did for this answer, such as reading a file. */
+function reply(chat, a, text, used = []) {
   addLine(chat, 'agent', text);
+  if (used.length) { office.chats[chat].at(-1).used = used.slice(-20); renderTalk(chat); }
   says(a.id, text);
-  if (store.settings.speak) speak(text, a.name, LANGUAGES[store.settings.language]);
+  if (store.settings.speak && !onCall) speak(text, a.name, LANGUAGES[store.settings.language]);
 }
 
 /** The boss speaks to the whole office. The chief of staff answers and hands out work. */
-async function tellOffice(text) {
+async function tellOffice(text, files, job) {
   const a = chief();
   $('log').hidden = false;
-  addLine('office', 'boss', text);
+  addLine('office', 'boss', text, null, files);
   if (!a) return fail('office', 'Nobody works here yet. Hire someone first.');
   const past = history('office').slice(0, -1);
   says(a.id, 'Let me think…', 30);
   const line = speaking('office', sim.bots.get(a.id));
+  const voice = voiceFor('office', a);
   office.rest = null; // somebody is back
   const out = await think(a, {
-    kind: 'plan', departments: deptNames(), history: past, text, openings: openings(),
+    id: job, kind: 'plan', departments: deptNames(), history: past, text: asSaid(text), attached: files.map((f) => f.path), openings: openings(),
     now: `${teamNow()}\n\nAll open tasks: ${taskLines(office.tasks.filter((t) => t.status !== 'done').slice(-20))}.${office.goals ? ` The company's goals: ${office.goals}` : ''}`,
-  }, { words: text, onText: line.hear, onStep: toast });
+  }, { words: text, files, onText: (e) => { line.hear(e); voice?.hear(e); }, onStep: toast });
+  voice?.finish(out.result?.reply);
   if (!out.result) { await line.finish(); says(a.id, '', 0); }
+  if (out.stopped) return cutOff('office', line);
   if (out.error) return fail('office', out.error, out.link);
-  const made = handOut(out.result, a, { why: `${boss()} told the office: “${text.slice(0, 400)}”`, asked: text });
+  const made = handOut(out.result, a, { why: `${boss()} told the office: “${text.slice(0, 400)}”`, asked: text, files });
   await line.finish(out.result.reply);
   reply('office', a, out.result.reply || 'Done.');
+  out.result.errands?.slice(0, 12).forEach(runErrand);
+  for (const { link, names } of out.result.installs ?? []) {
+    const add = () => installSkill('office', [link, ...names].join(' '));
+    if (office.chats.office.some((l) => l.who === 'boss' && l.text.includes(link))) await add();
+    else confirmDialog('Install this skill?', `${a.name} wants to install ${names.join(', ') || 'a skill'} from ${link} for the whole team. Your team follows what a skill says. Add only what you trust.`, 'Install', add);
+  }
   if (made.length && !open) show('work');
 }
+
+// ---------- commands ----------
+const skillsNow = () => [
+  ...store.settings.outside.skills.filter((s) => s.on).map((s) => ({ name: s.name, words: s.description, skill: true })),
+  ...(store.settings.fromClaude === false ? [] : store.settings.claude ?? []).map((s) => ({ name: s.name, words: s.description, skill: true })),
+];
+const skillNamed = (name) => { const all = skillsNow(); return all.find((s) => s.name.toLowerCase() === name) ?? all.find((s) => s.name.toLowerCase().split(':').at(-1) === name); };
+/** "/pdf make a flyer" as the AI gets it. */
+function asSaid(text) {
+  const c = split(text);
+  const skill = c && skillNamed(c.name);
+  return skill ? `${c.rest || `Do what the skill ${skill.name} is for.`}\n\n(I want the skill ${skill.name} used for this. Read it with read_skill first. If this becomes a task, put in its brief: Use the skill ${skill.name}.)` : text;
+}
+
+async function installSkill(chat, text) {
+  toast('Fetching the skill…');
+  const { added, choices, error, ...settings } = await desk.installSkill({ text });
+  if (error) return fail(chat, error);
+  if (choices) return addLine(chat, 'note', `There are ${choices.length} skills at that link: ${choices.join(', ')}. Type /install with the link and the names you want, or the link and “all”.`);
+  setSettings(settings);
+  addLine(chat, 'note', `Installed ${new Intl.ListFormat('en').format(added.map((s) => s.name))}. Your whole team can use it. To use it yourself, type /${added[0].name} and what you want.`);
+}
+
+async function useModel(value) {
+  const [id, ...model] = value.split(':');
+  const from = store.settings.main;
+  await configure({ id, model: model.join(':'), main: id, ...(from !== id && connected().some((p) => p.id === from) && { backup: from }) });
+  toast(`Everyone now works with ${modelName(connected().find((p) => p.id === id).models.find((m) => m.id === model.join(':')) ?? { id: model.join(':') })}.`);
+}
+async function useEffort(value) {
+  await configure({ effort: value });
+  toast(value ? `Everyone now thinks with ${EFFORTS[value].toLowerCase()} effort.` : 'Everyone now thinks lightly in chats and harder at work.');
+}
+/** Something that holds for one person in their chat, and for everyone in the office's. */
+function setOwn(chat, key, value, all) {
+  const a = agent(chat);
+  if (!a) return all(value);
+  a[key] = value;
+  changed();
+  toast(`${a.name} ${value && value !== 'auto' ? 'has their own setting now' : 'uses the same as everyone again'}.`);
+}
+/** What can follow a command. on: what is chosen now. */
+const CHOICES = {
+  model(chat) {
+    const a = agent(chat);
+    const now = a ? a.brain ?? 'auto' : `${mainAI()?.id}:${mainAI()?.model}`;
+    return [...(a ? [{ name: 'auto', label: 'Same as everyone', words: '' }] : []), ...connected().flatMap((p) => p.models.slice(0, FEW).map((m) => ({ name: `${p.id}:${m.id}`, label: modelName(m), words: p.name })))].map((x) => ({ ...x, on: x.name === now }));
+  },
+  effort(chat) {
+    const now = (agent(chat) ?? store.settings).effort || 'auto';
+    return [{ name: 'auto', label: agent(chat) ? 'Same as everyone' : 'Automatic', words: agent(chat) ? '' : 'Light in chats, harder at work' }, ...Object.entries(EFFORTS).map(([name, label]) => ({ name, label, words: '' }))].map((x) => ({ ...x, on: x.name === now }));
+  },
+  theme: () => Object.entries(THEMES).map(([name, t]) => ({ name, label: t.label, words: '', on: name === (store.settings.look.theme ?? 'stationery') })),
+};
+const talk = tell;
+const asks = (what, words) => (rest, chat) => talk(chat, `${words} ${rest || what}`);
+const copy = (text, done) => navigator.clipboard.writeText(text).then(() => toast(done), () => toast('Copying did not work.'));
+const DO = {
+  help: helpDialog,
+  status: () => show('running'),
+  skills: () => openSettings('skills'),
+  install: (rest, chat) => (rest ? installSkill(chat, rest) : toast('Put the link after it: /install https://github.com/anthropics/skills pdf')),
+  model: (value, chat) => (connected().length ? setOwn(chat, 'brain', value, useModel) : openSettings('ai', 'claude')),
+  effort: (value, chat) => setOwn(chat, 'effort', value === 'auto' ? '' : value, useEffort),
+  permissions: () => openSettings('tools'),
+  mcp: () => openSettings('connections'),
+  agents: () => company(),
+  hire: () => hireDialog(),
+  staff: () => checkTeam(true),
+  memory: (_rest, chat) => memoryDialog(chat),
+  library: openLibrary,
+  usage: () => $('usage').click(),
+  plan: (rest, chat) => (rest ? talk(chat, `Make a plan for this and show it to me. Nobody starts before I say yes: ${rest}`) : toast('Say what to plan: /plan a website for our bakery')),
+  review: asks('the project you worked on last', 'Review the latest code changes for mistakes and tell me what you find, the most important first. Change nothing. Project:'),
+  'security-review': asks('the project you worked on last', 'Check this project for security problems and tell me what you find, the most important first. Change nothing. Project:'),
+  init: asks('the project you worked on last', 'Look through this project and write an AGENTS.md for it: what it is, how to build, run and test it, and how its code is organized. Project:'),
+  'add-dir': async () => { const out = await desk.shareFolder(); if (out.error) return toast(out.error); setSettings(out); openSettings('tools'); },
+  todos: () => show('work'),
+  voice: (_rest, chat) => liveVoice(chat),
+  stop(_rest, chat) {
+    if (turns.has(chat)) return desk.stop({ id: turns.get(chat).id });
+    const mine = office.tasks.filter((t) => ['working', 'asking'].includes(t.status) && (chat === 'office' || t.to === chat));
+    if (!mine.length) return toast(chat === 'office' ? 'Nobody is working right now.' : `${nameOf(chat)} is not working on anything.`);
+    mine.forEach((t) => stopTask(t));
+    toast(`Stopped ${mine.length === 1 ? `“${mine[0].title}”` : `${mine.length} tasks`}.`);
+  },
+  clear: (_rest, chat) => confirmDialog('Empty this chat?', `${chat === 'office' ? 'The office forgets what was said here' : `${nameOf(chat)} forgets what you two said here`}. What they saved as learned stays, and so does finished work.`, 'Empty it', () => { office.chats[chat] = []; save(); renderTalk(chat); }),
+  copy(_rest, chat) { const l = (office.chats[chat] ?? []).findLast((x) => x.who === 'agent'); if (l) copy(l.text, 'Copied the last answer.'); else toast('There is no answer yet.'); },
+  export: (_rest, chat) => copy((office.chats[chat] ?? []).map((l) => `${l.who === 'boss' ? boss() : l.who === 'agent' ? (chat === 'office' ? chief()?.name : nameOf(chat)) : 'Note'}: ${l.text}`).join('\n\n'), 'Copied the whole chat.'),
+  theme: (value) => configure({ look: { ...store.settings.look, theme: value, accent: undefined } }),
+  config: () => openSettings('general'),
+  login: () => openSettings('ai', mainAI()?.id ?? 'claude'),
+};
+/** Runs what was typed if it is a command. False when it is something to say. Throws when there is no such thing. */
+function runCommand(text, chat) {
+  const typed = split(text);
+  if (!typed) return false;
+  const c = commandNamed(typed.name);
+  if (!c) {
+    if (skillNamed(typed.name)) return false;
+    throw new Error(ELSEWHERE[typed.name] ?? `There is no /${typed.name}. Type / to see everything there is.`);
+  }
+  let { rest } = typed;
+  if (CHOICES[c.name]) {
+    const list = CHOICES[c.name](chat);
+    const pick = rest && matching(list, rest)[0];
+    if (!pick && list.length) throw new Error(rest ? `“${rest}” is not one of them.` : 'Choose one from the list.');
+    rest = pick?.name;
+  }
+  DO[c.name](rest, chat);
+  return true;
+}
+/** What to offer while somebody types. */
+function offers(text, chat) {
+  const first = /^\/(\S*)$/.exec(text);
+  if (first) return matching([...COMMANDS, ...skillsNow()], first[1]);
+  const more = /^\/(\S+)\s+(.*)$/.exec(text);
+  const c = more && commandNamed(more[1].toLowerCase());
+  return CHOICES[c?.name] ? matching(CHOICES[c.name](chat), more[2]).map((x) => ({ ...x, full: `/${c.name} ${x.name}` })) : [];
+}
+function helpDialog() {
+  const row = (c) => h('li', {}, h('b', {}, `/${c.name}${c.arg ? ` ${c.arg}` : ''}`), h('span', {}, c.words), c.also?.length ? h('small', {}, `Also ${c.also.map((x) => `/${x}`).join(', ')}`) : null);
+  const skills = skillsNow();
+  openDialog(h('div', { class: 'sheet' },
+    h('div', { class: 'row head' }, h('h2', {}, 'What you can type'), cancel('Close')),
+    h('p', {}, 'Type / in any chat box. In somebody’s own chat, /model and /effort change only that person. Everything else you can simply say in your own words.'),
+    h('ul', { class: 'commands' }, COMMANDS.map(row)),
+    skills.length ? h('details', {}, h('summary', {}, `${skills.length} skills you can use the same way`), h('ul', { class: 'commands' }, skills.map((s) => row({ name: s.name, words: s.words })))) : null), 'wide');
+}
+/** What they learned, to read and correct. */
+function memoryDialog(chat) {
+  const a = agent(chat);
+  const who = a ? [a] : office.team.filter((x) => x.notes?.length);
+  const area = (name, notes) => h('textarea', { name, rows: Math.min(12, Math.max(4, (notes?.length ?? 0) + 1)), maxlength: 40000, value: (notes ?? []).join('\n') });
+  openDialog(sheet('What they have learned', ['Save', (f) => {
+    office.notes = linesOf(f.get('everyone'));
+    for (const x of who) x.notes = linesOf(f.get(x.id));
+    save();
+  }],
+  h('p', { class: 'hint' }, 'They write down what you tell them about yourself and how you want things. One thing on each line. Change it or take it out, and that is what they know from now on. Ways of working they learned are under Settings, Skills.'),
+  field('Everyone knows', area('everyone', office.notes)),
+  who.map((x) => field(`${x.name} knows`, area(x.id, x.notes)))), 'wide');
+}
+const linesOf = (text) => text.split('\n').map((l) => l.trim().slice(0, 400)).filter(Boolean).slice(-80);
 
 // ---------- panels ----------
 const LABEL = { waiting: 'Waiting', working: 'Working', asking: 'Needs you', done: 'Done', stopped: 'Stopped', failed: 'Failed' };
@@ -676,6 +972,7 @@ function show(name) {
   setOpen(null);
   tab = name;
   renderDock();
+  if (tab === 'running') lookRunning();
 }
 function setOpen(id) {
   if (open && sim.bots.get(open)) sim.bots.get(open).attending = false;
@@ -732,19 +1029,12 @@ function renderStrip() {
   $('usage').hidden = !main && !total.requests;
 }
 $('effort').append(h('option', { value: '' }, 'Automatic effort'), ...Object.entries(EFFORTS).map(([v, t]) => h('option', { value: v }, `${t} effort`)));
-$('effort').addEventListener('change', async (e) => {
-  const { value } = e.target;
-  await configure({ effort: value });
-  toast(value ? `Everyone now thinks with ${EFFORTS[value].toLowerCase()} effort.` : 'Everyone now thinks lightly in chats and harder at work.');
-});
-$('model').addEventListener('change', async (e) => {
+$('effort').addEventListener('change', (e) => { useEffort(e.target.value); });
+$('model').addEventListener('change', (e) => {
   const picked = e.target.value;
   e.target.blur();
   if (picked === '+') { renderStrip(); return openSettings('ai', store.settings.main); }
-  const [id, ...model] = picked.split(':');
-  const from = store.settings.main;
-  await configure({ id, model: model.join(':'), main: id, ...(from !== id && connected().some((p) => p.id === from) && { backup: from }) });
-  toast(`Everyone now works with ${modelName(connected().find((p) => p.id === id).models.find((m) => m.id === model.join(':')) ?? { id: model.join(':') })}.`);
+  useModel(picked);
 });
 
 function renderDock() {
@@ -752,11 +1042,11 @@ function renderDock() {
   const old = $('dock').querySelector('.scroll');
   const top = old?.dataset.tab === tab ? old.scrollTop : 0;
   const asking = approvals.length + office.tasks.filter((t) => t.status === 'asking').length;
-  const tabButton = (id, label, badge) =>
-    h('button', { role: 'tab', 'aria-selected': String(tab === id), onclick: () => show(id) }, label, badge ? h('i', { 'aria-label': `${badge} need you` }, badge) : null);
-  const body = h('div', { class: 'scroll', 'data-tab': tab }, tab === 'team' ? teamList() : workList());
+  const tabButton = (id, label, badge, count) =>
+    h('button', { role: 'tab', 'aria-selected': String(tab === id), onclick: () => show(id) }, label, badge ? h('i', { 'aria-label': `${badge} need you` }, badge) : count ? h('i', { class: 'calm', 'aria-label': `${count} running` }, count) : null);
+  const body = h('div', { class: 'scroll', 'data-tab': tab }, { team: teamList, work: workList, running: runningNow }[tab]());
   $('dock').replaceChildren(
-    h('div', { class: 'tabs', role: 'tablist' }, tabButton('team', 'Team'), tabButton('work', 'Work', asking)),
+    h('div', { class: 'tabs', role: 'tablist' }, tabButton('team', 'Team'), tabButton('work', 'Work', asking), tabButton('running', 'Running', null, programs)),
     body,
     h('div', { class: 'foot' }, h('div', { class: 'row' },
       h('button', { class: 'btn go', onclick: () => (tab === 'team' ? hireDialog() : taskDialog()) }, tab === 'team' ? 'Hire someone' : 'Give a task'),
@@ -765,6 +1055,29 @@ function renderDock() {
   body.scrollTop = top;
   tickLive();
 }
+
+let programs = 0; // that keep running
+let running = null; // what desk.running() said last
+const runningNow = () => runningList(running, {
+  talkTo: (name) => { const a = byName(name); if (a) openAgent(a.id); },
+  see: (who) => desk.showBrowser({ who }),
+  stopJob: (id) => { const t = office.tasks.find((x) => x.job === id); if (t) stopTask(t); else desk.stop({ id }); },
+});
+/** Looks again while you look at it. What you hold stays where it is when nothing changed. */
+async function lookRunning() {
+  const now = await desk.running();
+  if (now.error || JSON.stringify(now) === JSON.stringify(running)) return;
+  running = now;
+  const body = !open && tab === 'running' && $('dock').querySelector('.scroll');
+  if (!body) return;
+  const buttons = () => [...body.querySelectorAll('button, summary')];
+  const at = buttons().indexOf(document.activeElement);
+  const top = body.scrollTop;
+  body.replaceChildren(...runningNow());
+  body.scrollTop = top;
+  if (at >= 0) buttons()[at]?.focus({ preventScroll: true });
+}
+setInterval(() => { if (tab === 'running' && !open && !document.hidden) lookRunning(); }, 1500);
 
 function teamList() {
   if (!office.team.length) return h('div', { class: 'empty' }, 'The office is empty. Hire your first colleague to get going.');
@@ -820,10 +1133,10 @@ function renderAgent() {
   const a = agent(open);
   const talk = h('div', { class: 'scroll talk', id: 'talk' });
   const form = h('form', { class: 'composer' });
-  const quick = ['What are you working on, and why?', 'Bring me a coffee', 'Take a new task from your manager'];
+  const quick = ['What are you working on, and why?', 'Bring me a coffee', 'Take a new task from your manager', 'Dance for me'];
   $('dock').replaceChildren(h('div', { class: 'who', id: 'who' }), talk, h('div', { class: 'foot' },
-    h('div', { class: 'quick' }, quick.map((q) => h('button', { type: 'button', onclick: () => talkTo(a.id, q) }, q))), form));
-  composer(form, { label: `Talk to ${a.name}`, send: (text) => talkTo(a.id, text) });
+    h('div', { class: 'quick' }, quick.map((q) => h('button', { type: 'button', onclick: () => tell(a.id, q) }, q))), form));
+  composer(form, { label: `Talk to ${a.name}, or type /`, chat: a.id });
   renderWho();
   renderTalk(a.id);
 }
@@ -836,7 +1149,7 @@ function renderWho() {
   const queued = office.tasks.filter((x) => x.to === a.id && x.status === 'waiting').length;
   $('who').replaceChildren(...[
     h('button', { class: 'back', onclick: () => { world.goHome(); show(tab); } }, '‹ Back to everyone'),
-    h('div', {}, h('h2', {}, a.name), h('p', {}, `${a.role}, ${a.dept}${a.lead ? ' lead' : ''}`)),
+    h('div', {}, h('h2', {}, a.name), h('p', {}, `${a.role}, ${a.dept}${a.lead ? ' lead' : ''}`), thinksWith(a)),
     h('div', { class: 'now' }, h('span', { class: 'pill', 'data-pill': a.id }), h('span', { 'data-live': a.id })),
     t ? h('p', {}, `Task from ${nameOf(t.by)}: ${t.title}${queued ? `, and ${queued} more waiting` : ''}`) : queued ? h('p', {}, `${queued} waiting`) : null,
     h('div', { class: 'row' },
@@ -854,8 +1167,19 @@ function renderWho() {
   tickLive();
 }
 
+/** The AI, model and effort this person uses. */
+function thinksWith(a) {
+  const [id, ...own] = (a.brain ?? 'auto').split(':');
+  const p = id === 'auto' ? mainAI() : store.settings.providers.find((x) => x.id === id);
+  if (!p) return null;
+  const model = own.join(':') || p.model;
+  const effort = a.effort || store.settings.effort;
+  return h('small', { class: 'hint' }, `${p.name}, ${modelName(p.models.find((m) => m.id === model) ?? { id: model })}, ${effort ? `${EFFORTS[effort].toLowerCase()} effort` : 'automatic effort'}`);
+}
+
 /** Keeps "where are they now" text current without rebuilding the panel. */
 function tickLive() {
+  for (const el of document.querySelectorAll('[data-since]')) el.textContent = lasting(Number(el.dataset.since));
   for (const el of document.querySelectorAll('[data-live]')) {
     const s = sim.status(el.dataset.live, nameOf);
     const t = taskOf(el.dataset.live);
@@ -908,6 +1232,7 @@ const pieces = new Intl.Segmenter(undefined, { granularity: 'word' });
 /** Shows a reply while it is being written. It arrives in bursts and appears word by word, faster when there is much to catch up on. */
 function speaking(id, bot) {
   const d = (drafts[id] = { text: '', step: '' });
+  const used = [];
   let waiting = [];
   let empty;
   let last = performance.now();
@@ -923,12 +1248,14 @@ function speaking(id, bot) {
   }, 35);
   renderTalk(id);
   return {
+    used,
+    soFar: () => (d.text + waiting.join('')).trim(),
     hear({ delta = '', reset }) {
       if (reset) { waiting = []; d.text = ''; renderDraft(id); }
       add(delta);
     },
     /** What they do meanwhile. Long ones are notices about the AI. */
-    step(text) { d.step = text.length < 90 ? text : ''; if (!d.text) renderDraft(id); },
+    step(text) { d.step = text.length < 90 ? text : ''; if (d.step) used.push(text); if (!d.text) renderDraft(id); },
     /** Resolves when all of it is on screen, or at once when there is nothing to say. */
     async finish(text) {
       if (text && !d.text && !waiting.length) add(text); // this AI sent it in one go
@@ -940,6 +1267,10 @@ function speaking(id, bot) {
   };
 }
 
+/** What was attached to a message. A click shows it in its folder. */
+const filesOf = (files) => h('div', { class: 'files' }, files.map((f) => h('button', { type: 'button', title: `${f.name}. Show it in its folder`, onclick: async () => { const out = await desk.reveal({ file: f.path }); if (out.error) toast(out.error); } },
+  f.thumb ? h('img', { src: f.thumb, alt: f.name }) : [ICON.file(), h('span', {}, f.name)])));
+
 function renderTalk(id) {
   const box = talkBox(id);
   if (!box) return;
@@ -950,47 +1281,212 @@ function renderTalk(id) {
     // Notes are kept as the agent knows them. "You" there is the agent, so say who for the boss.
     if (l.who === 'agent') { el.classList.add('md'); el.innerHTML = markdown(l.text); }
     else el.textContent = l.who === 'note' && id !== 'office' ? l.text.replace(/^You (asked|told|said)/gm, `${nameOf(id)} $1`).replace(/\b(asked|told|gave) you\b/, `$1 ${nameOf(id)}`).replace(/\. You said:/, `. ${nameOf(id)} said:`) : l.text;
+    if (l.files) el.append(filesOf(l.files));
+    if (l.used) el.append(h('ul', { class: 'used', 'aria-label': 'What they did for this' }, l.used.map((x) => h('li', {}, x))));
     if (l.task && task(l.task)) el.append(h('br'), h('button', { class: 'btn', onclick: () => taskView(task(l.task)) }, task(l.task).status === 'done' ? 'See the result' : 'See the task'));
     if (l.link) el.append(h('br'), webButton(l.link, 'Open the billing page'));
     return el;
   });
   if (drafts[id]) rows.push(fillDraft(h('div', { class: 'msg agent md draft' }), drafts[id]));
   rows.push(...approvals.filter((x) => x.who === id).map(approvalCard));
+  const queue = turns.get(id)?.queue ?? [];
+  rows.push(...queue.map((x) => h('div', { class: 'msg boss queued' }, x.text, x.files.length ? filesOf(x.files) : null,
+    h('small', {}, 'Comes next ', h('button', { type: 'button', onclick: () => { queue.splice(queue.indexOf(x), 1); renderTalk(id); } }, 'Take it back')))));
   if (!rows.length) rows.push(h('div', { class: 'msg note' }, id === 'office' ? '' : `Say hello to ${nameOf(id)}, ask how it is going, or hand over some work.`));
   if (id === 'office') box.replaceChildren(h('div', { class: 'talk' }, rows.slice(-12)));
   else box.replaceChildren(...rows);
   if (stick || drafts[id]?.text === '') box.scrollTop = box.scrollHeight;
 }
 
-/** Text box with microphone. Enter sends, Shift+Enter makes a new line. */
-function composer(form, { label, send, speaker }) {
-  const input = h('textarea', { rows: 1, placeholder: label, 'aria-label': label });
-  const submit = (text) => { if (text.trim()) { input.value = ''; send(text.trim()); } };
-  const mic = h('button', { type: 'button', class: 'icon', 'aria-label': 'Speak', title: 'Speak', onclick: async () => {
+// ---------- the chat box ----------
+/** Shows in every chat box whether somebody is answering there, or talking with you. */
+function drawBoxes() {
+  const forms = [...document.querySelectorAll('form[data-chat]')];
+  if (onCall && !forms.some((f) => f.dataset.chat === onCall.chat)) return hangUp(); // you went elsewhere
+  for (const form of forms) form.draw();
+}
+let onCall = null; // the live voice chat: { chat, state, level, voice }
+/** You talk, they answer aloud, and it is your turn again, until you hang up. */
+async function liveVoice(chat) {
+  if (onCall) { const same = onCall.chat === chat; hangUp(); if (same) return; } else if (isListening()) return toast('Finish speaking first.');
+  const me = (onCall = { chat, state: 'Getting ready…', level: 0 });
+  const here = () => onCall === me && (chat === 'office' || agent(chat));
+  const show = (state) => { me.state = state; if (onCall === me) drawBoxes(); };
+  const hear = async () => { const text = await listen(store.settings.language, show, { pause: 900, onLevel: (n) => { me.level = n; drawBoxes(); } }); me.level = 0; return text; };
+  /** false when they wait for your yes or no before they can go on. */
+  const over = async (turn) => {
+    let ended = false;
+    turn.finally(() => (ended = true));
+    while (here() && !ended) { if (approval(chat) && !speechSynthesis.speaking) return false; await wait(200); }
+    return true;
+  };
+  let silent = 0;
+  try {
+    while (here()) {
+      const text = await hear();
+      if (!here()) break;
+      if (!text) { if (++silent < 6) continue; toast('It was quiet for a while, so the voice chat ended.'); break; }
+      silent = 0;
+      if (/^\W*(good)?bye( bye)?\W*$|^\W*(hang up|end (the )?(call|chat))\W*$/i.test(text)) break;
+      me.voice = null;
+      show('Thinking…');
+      const turn = tell(chat, text);
+      while (!(await over(turn))) { const word = await hear(); if (word && here()) await tell(chat, word); show('Thinking…'); }
+      if (!here()) break;
+      await me.voice?.finish();
+    }
+  } catch (err) { toast(err.message); }
+  if (onCall === me) hangUp();
+}
+function hangUp() {
+  onCall = null;
+  stopListening();
+  speechSynthesis.cancel();
+  drawBoxes();
+}
+
+/**
+ * Plus for files, the text, live voice, the microphone, and send or stop. Enter sends, Shift+Enter makes a new line.
+ * A / at the start opens the list of commands. chat: 'office' or somebody's id.
+ */
+function composer(form, { label, chat = 'office' }) {
+  form.dataset.chat = chat;
+  const menu = h('div', { class: 'menu', role: 'listbox', id: `menu-${chat}`, 'aria-label': 'Commands', hidden: true });
+  const input = h('textarea', { rows: 1, placeholder: label, 'aria-label': label, role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': menu.id });
+  const tray = h('div', { class: 'tray', hidden: true });
+  let files = []; // chosen, not sent yet
+  let sending = false;
+  async function submit(text) {
+    text = text.trim();
+    if (sending || (!text && !files.length)) return;
+    try {
+      if (!runCommand(text, chat)) {
+        sending = true;
+        const kept = [];
+        for (const f of files) kept.push(await keepFile(f, (s) => (input.placeholder = s)));
+        tell(chat, text || (kept.length > 1 ? 'Have a look at these.' : 'Have a look at this.'), kept);
+        files = [];
+        drawTray();
+      }
+      input.value = '';
+    } catch (err) { toast(err.message); } // what was typed stays, to correct it
+    sending = false;
+    suggest();
+    form.draw();
+  }
+  function drawTray() {
+    tray.hidden = !files.length;
+    tray.replaceChildren(...files.map((f) => {
+      const picture = f.type.startsWith('image/') && h('img', { src: URL.createObjectURL(f), alt: '' });
+      if (picture) picture.onload = picture.onerror = () => URL.revokeObjectURL(picture.src);
+      return h('span', { class: 'chosen' }, picture || ICON.file(), h('span', {}, f.name), h('button', { type: 'button', 'aria-label': `Leave out ${f.name}`, onclick: () => { files = files.filter((x) => x !== f); drawTray(); form.draw(); input.focus(); } }, '×'));
+    }));
+  }
+  form.attach = (more) => {
+    const all = [...files, ...more];
+    if (all.length > 10) toast('Ten files at a time. Share a whole folder with /add-dir.');
+    files = all.slice(0, 10);
+    drawTray();
+    form.draw();
+    input.focus();
+  };
+  let fits = [];
+  let at = 0;
+  /** keep: stay on the same line of the list. */
+  function suggest(keep = false) {
+    if (!keep) { fits = offers(input.value, chat); at = Math.max(0, fits.findIndex((x) => x.on)); }
+    menu.hidden = !fits.length;
+    menu.replaceChildren(...fits.map((x, i) => h('button', { type: 'button', role: 'option', tabindex: -1, id: `${menu.id}-${i}`, 'aria-selected': String(i === at), onclick: () => pick(x) },
+      h('b', {}, x.label ?? `/${x.name}`, x.arg ? h('i', {}, ` ${x.arg}`) : null, x.on ? h('i', {}, ' now') : null), h('span', {}, x.words))));
+    input.setAttribute('aria-expanded', String(!menu.hidden));
+    if (menu.hidden) return input.removeAttribute('aria-activedescendant');
+    input.setAttribute('aria-activedescendant', `${menu.id}-${at}`);
+    menu.children[at].scrollIntoView({ block: 'nearest' });
+  }
+  /** Runs it, or waits for what should follow. */
+  function pick(x, run = true) {
+    input.focus();
+    if (run && (x.full || !(x.arg || x.skill))) return submit(x.full ?? `/${x.name}`);
+    input.value = `/${x.name} `;
+    suggest();
+  }
+  menu.addEventListener('mousedown', (e) => e.preventDefault()); // the text box keeps the focus
+  input.addEventListener('input', () => suggest());
+  input.addEventListener('blur', () => { fits = []; suggest(true); });
+  input.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); form.attach(e.clipboardData.files); } });
+  const pickFiles = h('input', { type: 'file', multiple: true, hidden: true, tabindex: -1, 'aria-hidden': 'true', onchange: () => { form.attach(pickFiles.files); pickFiles.value = ''; } });
+  const plus = h('button', { type: 'button', class: 'icon', title: 'Attach files or pictures. You can also drop or paste them', 'aria-label': 'Attach files or pictures', onclick: () => pickFiles.click() }, ICON.plus());
+  const wave = h('button', { type: 'button', class: 'icon', title: 'Live voice chat', 'aria-label': 'Live voice chat', onclick: () => liveVoice(chat) }, ICON.wave());
+  const mic = h('button', { type: 'button', class: 'icon', title: 'Speak instead of typing', 'aria-label': 'Speak instead of typing', onclick: async () => {
     if (isListening()) return stopListening();
     mic.classList.add('on');
     mic.setAttribute('aria-label', 'Finish speaking');
     try {
       const text = await listen(store.settings.language, (s) => (input.placeholder = s));
-      if (text) submit(text);
+      if (text) input.value = `${input.value.trimEnd()} ${text}`.trim(); // to read over before it is sent
       else toast('I did not hear anything. Try again a little closer to the microphone.');
     } catch (err) { toast(err.message); }
     mic.classList.remove('on');
-    mic.setAttribute('aria-label', 'Speak');
-    input.placeholder = label;
+    mic.setAttribute('aria-label', 'Speak instead of typing');
+    form.draw();
+    input.focus();
   } }, ICON.mic());
-  const sound = speaker && h('button', { type: 'button', class: 'icon', onclick: async () => { await configure({ speak: !store.settings.speak }); if (!store.settings.speak) speechSynthesis.cancel(); } });
-  const draw = () => {
-    sound.replaceChildren(store.settings.speak ? ICON.sound() : ICON.muted());
-    sound.title = store.settings.speak ? 'Replies are read aloud' : 'Replies are silent';
-    sound.setAttribute('aria-label', `Read replies aloud: ${store.settings.speak ? 'on' : 'off'}`);
+  const go = h('button', { class: 'icon go' });
+  const bars = h('span', { class: 'bars', 'aria-hidden': 'true' }, [0.5, 0.8, 1, 0.7, 0.4].map(() => h('i')));
+  const state = h('button', { type: 'button', onclick: () => onCall?.voice?.stop() });
+  const call = h('div', { class: 'call', hidden: true }, bars, state, h('button', { type: 'button', class: 'btn bad', onclick: hangUp }, 'End'));
+  form.draw = () => {
+    const on = onCall?.chat === chat ? onCall : null;
+    call.hidden = !on;
+    mic.disabled = !!onCall;
+    wave.classList.toggle('on', !!on);
+    wave.setAttribute('aria-pressed', String(!!on));
+    if (on) {
+      if (state.textContent !== on.state) state.textContent = on.state;
+      [...bars.children].forEach((b, i) => (b.style.height = `${4 + on.level * [9, 15, 20, 14, 8][i]}px`));
+    }
+    const stop = turns.has(chat) && !input.value.trim() && !files.length;
+    input.placeholder = sending ? input.placeholder : turns.has(chat) ? 'Enter to send it next' : label;
+    if (go.dataset.stop === String(stop)) return;
+    go.dataset.stop = String(stop);
+    go.type = stop ? 'button' : 'submit';
+    go.title = stop ? 'Stop this answer' : 'Send';
+    go.setAttribute('aria-label', go.title);
+    go.replaceChildren(stop ? ICON.stop() : ICON.send());
   };
-  if (sound) { draw(); store.onChange.push(draw); }
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(input.value); } });
+  go.addEventListener('click', (e) => { if (go.type === 'button') { e.preventDefault(); desk.stop({ id: turns.get(chat)?.id }); } });
+  input.addEventListener('input', form.draw);
+  input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (fits.length) {
+      const move = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (move) { e.preventDefault(); at = (at + move + fits.length) % fits.length; return suggest(true); }
+      if (e.key === 'Escape') { e.stopPropagation(); fits = []; return suggest(true); }
+      if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); return pick(fits[at], !!fits[at].full); }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return pick(fits[at]); }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(input.value); }
+  });
   form.addEventListener('submit', (e) => { e.preventDefault(); submit(input.value); });
-  form.replaceChildren(...[mic, input, sound, h('button', { class: 'btn go' }, 'Send')].filter(Boolean));
+  form.replaceChildren(menu, tray, call, h('div', { class: 'line' }, plus, input, wave, mic, go), pickFiles);
+  form.draw();
   return input;
 }
+/** Puts a file where the team can open it. Recordings are written down first, on this computer. */
+async function keepFile(file, onState) {
+  onState(`Attaching ${file.name}…`);
+  const words = SOUND.test(file.name) || /^(audio|video)\//.test(file.type) ? await written(file, onState) : '';
+  const out = await desk.attach({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), words });
+  if (out.error) throw new Error(out.error);
+  return { path: out.path, name: out.name, thumb: out.thumb };
+}
+// Files can be dropped anywhere on a chat.
+document.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  if (e.defaultPrevented || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (!document.querySelector('dialog[open]')) (e.target.closest?.('#dock')?.querySelector('form[data-chat]') ?? $('command')).attach(e.dataTransfer.files);
+});
 
 // ---------- dialogs ----------
 function brainSelect(value) {
@@ -1036,6 +1532,7 @@ function hireDialog(a = null, { room, back } = {}) {
       name: f.get('name').trim(), role: f.get('role').trim(), brief: f.get('brief').trim(), brain: f.get('brain'), effort: f.get('effort'), lead: f.get('lead') === 'on',
       dept: (f.get('dept') === '+' ? f.get('fresh') : f.get('dept')).trim(),
       ...(showsPeople() && { hair: f.get('hair'), skin: f.get('skin') }),
+      ...(a && { notes: linesOf(f.get('notes')), keep: f.get('keep') === 'on' }),
     };
     if (data.name && byName(data.name) && byName(data.name) !== a) throw new Error(`${data.name} already works here. Pick another name.`);
     if (a) return change(a, data);
@@ -1056,7 +1553,9 @@ function hireDialog(a = null, { room, back } = {}) {
   h('div', { class: 'pair' }, field('AI', brainSelect(a?.brain ?? 'auto')), field('Effort', effortSelect(a?.effort))),
   showsPeople() ? h('div', { class: 'pair' }, field('Hair', options(HAIR, { name: 'hair', value: a?.hair ?? '' }, 'Automatic')), field('Skin', options(SKINS, { name: 'skin', value: a?.skin ?? '' }, 'Automatic'))) : null,
   field('How they work', brief),
+  a ? field('What they have learned', h('textarea', { name: 'notes', maxlength: 40000, value: (a.notes ?? []).join('\n') }), 'One thing on each line. They add to it themselves.') : null,
   h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'lead', checked: a?.lead ?? false }), 'Leads the department, and gets the cabin if there is one'),
+  a ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'keep', checked: a.keep ?? false }), 'Always keep them, also when there is no work') : null,
   a ? h('button', { type: 'button', class: 'btn bad', onclick: () => confirmDialog(`Let ${a.name} go?`, 'Their chat is deleted and unfinished tasks stop. Finished work stays on the board.', 'Let go', () => letGo(a.id), back) }, `Let ${a.name} go`) : null), '', back);
 }
 
@@ -1121,7 +1620,7 @@ function redesign({ plan, departments }) {
 /** Everything about people, departments and how the company runs, in one place. */
 const company = (tab) => openCompany({
   office, openDept, giveRoom, changeDept, closeDept, change, letGo, bringBack, brainSelect, effortSelect, changed, carryOn, leads, tasksLeft,
-  hire: (back) => hireDialog(null, { back }), edit: (a, back) => hireDialog(a, { back }), layout: () => layoutDialog(), talk: (a) => { closeDialog(); openAgent(a.id); }, desks: (dept) => layout.desks(dept).length,
+  hire: (back) => hireDialog(null, { back }), edit: (a, back) => hireDialog(a, { back }), layout: () => layoutDialog(), memory: () => memoryDialog(), checkTeam: () => checkTeam(true), decides: () => staffer()?.name ?? 'Whoever leads', talk: (a) => { closeDialog(); openAgent(a.id); }, desks: (dept) => layout.desks(dept).length,
   setGoals: (goals) => { if (goals === (office.goals ?? '')) return; office.goals = goals; office.rest = null; notBefore = 0; changed(); lookAhead(); },
 }, tab);
 const layoutDialog = () => openPlanner({ plan: office.plan, departments: office.departments, team: roster(), look: { nextColor }, apply: (next) => { redesign(next); toast('Your new office is ready.'); } });
@@ -1134,7 +1633,7 @@ const people = (first) => [
 function taskDialog(to) {
   openDialog(sheet('Give a task', ['Give task', (f) => {
     const [title, brief, id] = [f.get('title').trim(), f.get('brief').trim(), f.get('to')];
-    if (!id) { tellOffice(`${title}${brief ? `\n${brief}` : ''}`); return; }
+    if (!id) { tell('office', `${title}${brief ? `\n${brief}` : ''}`); return; }
     addTask({ title, brief: brief || title, to: id, why: f.get('why').trim(), asked: `${title}\n${brief}` });
     office.rest = null;
     toast(`${nameOf(id)} has it.`);
@@ -1172,6 +1671,7 @@ function taskView(t) {
 
 // ---------- start ----------
 desk.onEvent((e) => {
+  if (e.type === 'programs') { programs = e.count; if (!open) renderDock(); if (tab === 'running') lookRunning(); return; }
   if (e.type !== 'settings') return live.get(e.id)?.(e);
   setSettings(e.settings);
   refreshSettings();
@@ -1192,7 +1692,7 @@ store.onChange.push(({ look }) => {
   }
 });
 setInterval(() => world.setLight(store.settings.look.light ?? 'day'), 5 * 60000); // follows the clock
-const command = composer($('command'), { label: 'Tell the office what you need', send: tellOffice, speaker: true });
+const command = composer($('command'), { label: 'Tell the office what you need, or type /' });
 command.addEventListener('focus', () => { if (office.chats.office?.length) $('log').hidden = false; });
 $('stage').addEventListener('pointerdown', (e) => { if (!e.target.closest('#front')) $('log').hidden = true; });
 for (const [id, sign, words, action] of [

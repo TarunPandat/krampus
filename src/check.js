@@ -47,6 +47,25 @@ export async function check({ page, files, browser }) {
       await see('/^11 /.test(document.querySelector("#count").textContent)', 'The goodbye');
       return see('[...document.querySelectorAll("#dock .msg.agent:not(.draft)")].at(-1)?.innerText.match(/^Raju left the company/)?.[0]', 'The answer');
     },
+    'the chat box lists what can follow a /': async () => `${await see(`(() => {
+      const t = document.querySelector('#command textarea'); t.value = '/'; t.dispatchEvent(new Event('input'));
+      const n = document.querySelectorAll('#command .menu [role=option]').length; t.value = ''; t.dispatchEvent(new Event('input')); return n;
+    })()`, 'The list')} commands`,
+    'a file can be attached': async () => {
+      await page.executeJavaScript(`(() => { const f = document.querySelector('#command'); f.attach([new File(['Our colour is teal.'], 'colour.txt')]); f.requestSubmit(); })()`, true);
+      const name = await see('document.querySelector("#log .msg.boss .files")?.innerText', 'The file');
+      if (!/teal/.test(await files.read(`Attachments/${name.trim()}`))) throw new Error('The team cannot read it.');
+      return name.trim();
+    },
+    'the food that was asked for is on its way': async () => {
+      await page.executeJavaScript('[...document.querySelectorAll("#dock button")].find((b) => /Back to everyone/.test(b.textContent))?.click()', true);
+      await page.executeJavaScript(`(() => { const t = document.querySelector('#command textarea'); t.value = 'Bring me a burger and a cola'; t.form.requestSubmit(); })()`, true);
+      return see('[...document.querySelectorAll("[role=tab]")].find((b) => /^Team/.test(b.textContent)).click(), document.querySelector("#dock").innerText.match(/(Getting|Bringing).*burger.*cola.*/)?.[0]', 'The burger');
+    },
+    'the Running screen opens': async () => {
+      await page.executeJavaScript('[...document.querySelectorAll("#dock [role=tab], [role=tab]")].find((b) => /^Running/.test(b.textContent)).click()', true);
+      await see('/Programs and ports/.test(document.querySelector("#dock").innerText)', 'The screen');
+    },
     'every settings screen opens': async () => {
       const names = await page.executeJavaScript('(async () => { document.querySelector("#settings").click(); const names = [...document.querySelectorAll(".settings [role=tab]")].map((b) => b.textContent); for (const n of names) { [...document.querySelectorAll(".settings [role=tab]")].find((b) => b.textContent === n).click(); if (!document.querySelector(".settings [role=tabpanel]").innerText) throw new Error(n); } document.querySelector("#dialog").close(); return names; })()', true);
       return names.join(', ');

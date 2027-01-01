@@ -1,5 +1,6 @@
 // Stand-ins used when no AI is connected, so the office can be explored without a key.
 // Everything they say is scripted, and they say so. Moving around the office is real.
+import { FOODS } from '../app/food.js';
 import { Stopped } from './ai.js';
 
 export const pause = (ms, signal) =>
@@ -22,6 +23,13 @@ function titled(text) {
 /** "let Omar go" is a goodbye, "let Omar know we go live" is not. */
 const FIRE = /\b(fire|dismiss|sack|terminate|lay ?off)\b|\blet\s+\S+(\s+and\s+\S+)?\s+go\W*$/i;
 const HIRE = /\b(?:hire|create|add|recruit)\b\s+(?:an?\s+|another\s+|new\s+)*([a-z ]{2,40}?)(?:\s+(?:called|named)\s+([a-z]+))?[.!]?$/i;
+const step = (arms, body, beats = 4) => ({ arms, body, beats });
+const DANCES = [
+  [/\brobot dance\b|\bdance like a robot\b/i, 'robot dance', [step('robot', 'stand', 8), step('robot', 'step'), step('robot', 'spin')]],
+  [/\b(stretch|exercise|work ?out|squats?)\b/i, 'morning exercise', [step('up', 'sway'), step('wide', 'squat'), step('forward', 'squat'), step('swing', 'jump')]],
+  [/\b(take a )?bow\b/i, 'bow', [step('down', 'bow', 3), step('down', 'stand', 1)]],
+  [/\bdanc(e|ing)\b/i, 'office dance', [step('pump', 'bounce'), step('swing', 'step'), step('up', 'sway'), step('clap', 'kick'), step('roll', 'bounce'), step('wide', 'spin'), step('up', 'jump', 2)]],
+];
 const mentions = (text, words) => new RegExp(`(^|\\W)${words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\W|$)`, 'i').test(text);
 
 export async function plan({ me, team, text, onText, signal }) {
@@ -37,6 +45,10 @@ export async function plan({ me, team, text, onText, signal }) {
     return { result: { reply: await speak(`I'm running on a demo script, so I can't really answer that. Connect Claude under Settings, AI, and ask me again.`, { onText, signal }), hires: [], tasks: [] }, via };
   }
   const named = team.filter((a) => mentions(text, a.name));
+  if ((/\b(bring|fetch|grab|hungry|thirsty|order)\b/i.test(text) && FOODS.some((f) => f.words.test(text))) || (/\bdance\b/i.test(text) && DANCES.some(([re]) => re.test(text)))) {
+    const who = named[0] ?? team.find((a) => /office|assistant|runner/i.test(a.role)) ?? team.find((a) => a.name !== me.name) ?? me;
+    return { result: { reply: `${who.name} is on the way.`, hires: [], tasks: [], errands: [{ who: who.name, what: text }] }, via };
+  }
   const leads = team.filter((a) => a.lead && a.name !== me.name);
   const people = named.length ? named : leads.sort(() => Math.random() - 0.5).slice(0, 3);
   const short = titled(text);
@@ -70,8 +82,12 @@ export async function chat({ me, team, boss, text, facts, call, ...io }) {
     if (!t) return say(`Nothing on my desk right now. ${facts.doing}. Shall I take something on?`);
     return say(`I'm on “${t.title}”.${t.step ? ` Right now: ${t.step[0].toLowerCase()}${t.step.slice(1)}.` : ''} ${t.by === boss ? 'You asked me for it' : `${t.by} gave it to me`}.${t.why ? ` The reason: ${t.why}` : ''}${facts.waiting ? ` After that I have ${facts.waiting} more waiting.` : ''}`);
   }
-  const thing = text.match(/\b(?:bring|get|fetch|grab|make)\s+(?:me\s+)?(?:an?\s+|some\s+|the\s+|my\s+)?((?:cup of |glass of |hot |iced |black )*(?:coff?ee?|tea|chai|water|juice|snack|lunch|sandwich|biscuits?|files?|report|folder))\b/i);
-  if (thing) return does('bring', { thing: /cof/i.test(thing[1]) ? 'coffee' : thing[1].toLowerCase() }, 'On my way, give me a minute.');
+  const moves = DANCES.find(([re]) => re.test(text));
+  if (moves) return does('perform', { name: moves[1], moves: moves[2], seconds: 15, place: 'boss', others: [] }, 'Coming to your office. Watch this.');
+  const thing = text.match(/\b(?:bring|get|fetch|grab|make)\s+(?:me\s+)?(?:an?\s+|some\s+|the\s+|my\s+)?(files?|report|folder)\b/i);
+  const food = /\b(bring|get|fetch|grab|make|want|like|need|have|hungry|thirsty|order)\b/i.test(text) && !/\b(you|break)\b/i.test(text) ? FOODS.filter((f) => f.words.test(text)) : [];
+  const things = thing ? [thing[1].toLowerCase()] : text.split(/\band\b|,/i).map((x) => food.find((f) => f.words.test(x))?.name).filter(Boolean);
+  if (things.length) return does('bring', { things: things.map((name) => ({ name })), to: '' }, 'On my way, give me a minute.');
   if (/\b(take|get|ask for|collect|pick up)\b.*\b(tasks?|work|jobs?)\b/i.test(text) && (person || dept || /\b(manager|lead|boss)\b/i.test(text))) {
     const from = person ?? (dept && lead(dept)) ?? others.find((a) => /manager/i.test(a.role) && a.dept === 'Management') ?? others.find((a) => a.dept === me.dept && a.lead) ?? others.find((a) => a.lead);
     if (from) return does('ask_for_work', { who: from.name });
@@ -80,11 +96,16 @@ export async function chat({ me, team, boss, text, facts, call, ...io }) {
   if (person && /\b(tell|inform|let)\b/i.test(text)) return does('tell_colleague', { who: person.name, message: text.replace(new RegExp(`^.*?${person.name}\\s*(that|to|know)?\\s*`, 'i'), '') || text }, `I'll tell ${person.name} now.`);
   if (/\b(stop|cancel|drop)\b/i.test(text) && t) return does('stop_task', { title: t.title }, `Stopped. I've put “${t.title}” down.`);
   const spot = [['toilet', /\b(toilet|restroom|washroom|bathroom)\b/i], ['lunch', /\b(lunch|eat|cafeteria|canteen)\b/i], ['coffee', /\bcoff?ee? break|\bhave a coff?ee?\b/i], ['lounge', /\b(break|rest|lounge|relax)\b/i], ['desk', /\byour desk\b|\bback to work\b/i], ['boss', /\b(my (office|cabin|desk|room)|come (here|over|to me|in)|see me)\b/i]].find(([, re]) => re.test(text))?.[0];
-  if (/\b(go|come|walk|visit|take|have|see|meet|head|get back)\b/i.test(text) && (person || dept || spot)) return does('go_to', { place: person?.name ?? (spot === 'boss' ? 'boss' : dept ?? spot) }, spot === 'boss' ? 'Coming.' : 'Sure, going now.');
+  if (/\b(go|come|walk|visit|take|have|see|meet|head|get back)\b/i.test(text) && (person || dept || spot)) return does('go_to', { place: person?.name ?? (spot === 'boss' ? 'boss' : dept ?? spot), having: '' }, spot === 'boss' ? 'Coming.' : 'Sure, going now.');
   if (/\b(write|make|build|draft|prepare|create|design|plan|research|check)\b/i.test(text)) return does('create_task', { title: titled(text), brief: text, assignee: (person ?? me).name }, person ? `I've passed it to ${person.name}.` : `Sure, I'll start on it now.`);
   if (/^\s*(hi|hello|hey|good (morning|afternoon|evening)|namaste)\b/i.test(text)) return say(`Hi ${boss}! ${facts.doing}. What do you need?`);
   if (/\bthank/i.test(text)) return say('Any time!');
   return say(`I'm on a demo script, so I only follow simple requests: ask what I'm working on, send me to someone, or tell me to bring you a coffee. Connect Claude under Settings, AI, and we can really talk.`);
+}
+
+export async function staff({ signal }) {
+  await pause(900, signal);
+  return { result: { reply: 'I looked at the workload. I run on a demo script, so I leave the team as it is. With an AI connected I move work, hire and let people go to fit it.', moves: [], hires: [], leavers: [] }, via };
 }
 
 const ADVICE = [

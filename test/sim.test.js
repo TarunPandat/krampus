@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { FOODS, foodNamed } from '../app/food.js';
+import { ARMS, BODY, moveAt, strike, tidyMoves } from '../app/moves.js';
+import { reason, spare, workload } from '../app/staffing.js';
 import assert from 'node:assert/strict';
 import { Sim } from '../app/sim.js';
 import { buildLayout, deskProblems, fromTemplate, TEMPLATES, withRoom } from '../app/plan.js';
@@ -192,4 +195,52 @@ test('only a clear yes allows something critical', () => {
   for (const s of ['yes', 'Yes please', 'ok!', 'go ahead', 'Yes, go ahead.']) assert.equal(verdict(s), true, s);
   for (const s of ['no', "don't", 'No, save it as a draft', 'Stop']) assert.equal(verdict(s), false, s);
   for (const s of ['What are you working on, and why?', 'ok?', 'yes but use the other card', 'not sure', 'nobody told me', '']) assert.equal(verdict(s), null, s);
+});
+
+test('food looks like what was asked for, and made-up food is kept within bounds', () => {
+  const kind = (text) => FOODS.find((f) => f.words.test(text))?.name;
+  assert.deepEqual(['a big cheeseburger', 'cup of coffee', 'orange juice', 'chicken curry', 'paneer pizza', 'watermelon', 'hot chocolate', 'masala dosa', 'steamed rice', 'the price'].map(kind), ['burger', 'coffee', 'juice', 'curry', 'pizza', 'watermelon', 'hot chocolate', 'dosa', 'rice', undefined]);
+  for (const f of FOODS) for (const p of f.parts) assert.ok([p.w, p.h, p.d, p.x, p.y, p.z, p.tilt].every(Number.isFinite), f.name);
+  const odd = foodNamed('fondue', { on: 'bowl', fill: '#ffcc00', parts: [{ shape: 'ball', color: '#aa0000', w: 900, h: 2, d: NaN, x: 0, y: 0, z: 0 }, { shape: 'bomb', color: 'red' }] });
+  assert.deepEqual(odd.parts, [{ shape: 'ball', color: '#aa0000', w: 28, h: 2, d: 28, x: 0, y: 0, z: 0, tilt: 0 }]);
+  assert.equal(foodNamed('fondue').on, 'plate'); // nobody said how it looks, so it comes under a lid
+});
+
+test('food stands in front of whoever it was brought to, until it is eaten', () => {
+  const { sim } = { sim: new Sim({ layout: null }) };
+  sim.serve('boss', ['burger', 'cola']);
+  sim.tick(100);
+  sim.serve('boss', ['cake']);
+  sim.tick(60);
+  assert.deepEqual(sim.served.get('boss'), ['cake']);
+  sim.tick(100);
+  assert.equal(sim.served.has('boss'), false);
+});
+
+test('any routine can be danced', () => {
+  const moves = tidyMoves([...ARMS.flatMap((arms, i) => [{ arms, body: BODY[i % BODY.length], beats: 3 }]), { arms: 'teleport', body: 'stand', beats: 2 }]);
+  assert.equal(moves.length, ARMS.length);
+  for (let beat = 0; beat < 80; beat += 0.13) {
+    const pose = { aL: 0, aR: 0, zL: 0, zR: 0, eL: 0, eR: 0, lL: 0, lR: 0, kL: 0, kR: 0, hx: 0, hy: 0, y: 0.6, lean: 0, tilt: 0, turn: 0 };
+    strike(pose, moveAt(moves, beat));
+    assert.ok(Object.values(pose).every(Number.isFinite));
+  }
+  assert.deepEqual(tidyMoves('nonsense'), []);
+});
+
+test('the team is looked at when somebody has too much to do, or nothing', () => {
+  const now = 1e12;
+  const hour = 3600_000;
+  const team = ['Lena', 'Omar', 'Mei', 'Raju'].map((id) => ({ id, name: id, since: now - 100 * hour }));
+  const t = (to, status, ended) => ({ to, status, title: 'x', at: now - 90 * hour, ended });
+  const ready = (x) => x.status === 'waiting';
+  const keep = (a) => a.id === 'Lena';
+  const look = (tasks, last, openings = 5) => { const loads = workload(team, tasks, ready, now); return [reason(loads, tasks, { keep, openings, last, now }), spare(loads, keep).map((a) => a.id)]; };
+  const busy = [t('Omar', 'working'), t('Omar', 'waiting'), t('Omar', 'waiting'), t('Mei', 'done', now - hour)];
+  assert.deepEqual(look(busy), ['crowded', ['Raju']]);
+  assert.deepEqual(look(busy, { crowded: now - 60_000, spare: now - hour }), [null, ['Raju']]); // not again right away
+  assert.deepEqual(look([t('Mei', 'done', now - hour)]), ['spare', ['Omar', 'Raju']]);
+  assert.equal(look([t('Mei', 'done', now - 30 * hour)])[0], null); // everybody rests, so nobody is idle
+  team[3].keep = true;
+  assert.deepEqual(look([t('Mei', 'done', now - hour)])[1], ['Omar']);
 });

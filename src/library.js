@@ -64,7 +64,7 @@ const PICTURE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp:
 const PLAIN = /^(txt|md|markdown|csv|tsv|json|ya?ml|xml|log|js|ts|py|java|c|cpp|cs|go|rs|rb|php|sql|css|srt|vtt|ini|toml|sh)$/;
 
 /** Plain text of a file. ask(question, file) lets an AI read what code cannot: pictures and scans. */
-async function read(name, bytes, ask) {
+export async function read(name, bytes, ask) {
   const ext = path.extname(name).slice(1).toLowerCase();
   if (office[ext]) return office[ext](bytes);
   if (/^html?$/.test(ext)) return strip(bytes.toString('utf8'));
@@ -82,8 +82,23 @@ async function read(name, bytes, ask) {
 }
 
 // ---------- finding the right part ----------
-const words = (s) => (s.toLowerCase().normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).map((w) => (/^[a-z]{4,}$/.test(w) ? w.replace(/(ies|es|s|ing|ed)$/, (e) => (e === 'ies' ? 'y' : '')) : w)).filter((w) => w.length > 1 || /\p{N}|[^\x00-\x7f]/u.test(w));
+export const words = (s) => (s.toLowerCase().normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).map((w) => (/^[a-z]{4,}$/.test(w) ? w.replace(/(ies|es|s|ing|ed)$/, (e) => (e === 'ies' ? 'y' : '')) : w)).filter((w) => w.length > 1 || /\p{N}|[^\x00-\x7f]/u.test(w));
 const COMMON = new Set('the and for are was with that this from have has you your our can what when who how why will not any all may must per its about into they them their there here please tell need want make give'.split(' '));
+
+/** The parts that fit a question best (BM25), the best first. Each part brings its own words. */
+// ponytail: word matching, no embeddings. Swap in a local embedding model if people ask in other words than the documents use.
+export function rank(parts, query, limit) {
+  const wanted = [...new Set(words(query))].filter((w) => !COMMON.has(w));
+  if (!parts.length || !wanted.length) return [];
+  const mean = parts.reduce((n, p) => n + p.words.length, 0) / parts.length;
+  const score = new Map();
+  for (const w of wanted) {
+    const hits = parts.map((p) => [p, p.words.reduce((n, x) => n + (x === w), 0)]).filter(([, n]) => n);
+    const rare = Math.log(1 + (parts.length - hits.length + 0.5) / (hits.length + 0.5));
+    for (const [p, n] of hits) score.set(p, (score.get(p) ?? 0) + (rare * n * 2.2) / (n + 1.2 * (0.25 + (0.75 * p.words.length) / mean)));
+  }
+  return [...score].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([p]) => p);
+}
 
 function passages(text) {
   const out = [];
@@ -147,20 +162,9 @@ export class Library {
     return this.cache.get(doc.id);
   }
 
-  /** The passages that fit a question best (BM25). */
-  // ponytail: word matching, no embeddings. Swap in a local embedding model if people ask in other words than the documents use.
+  /** The passages that fit a question best. */
   async search(query, me, limit = 6, docs = this.for(me)) {
-    const parts = (await Promise.all(docs.map((d) => this.parts(d)))).flat();
-    const wanted = [...new Set(words(query))].filter((w) => !COMMON.has(w));
-    if (!parts.length || !wanted.length) return [];
-    const mean = parts.reduce((n, p) => n + p.words.length, 0) / parts.length;
-    const score = new Map();
-    for (const w of wanted) {
-      const hits = parts.map((p) => [p, p.words.reduce((n, x) => n + (x === w), 0)]).filter(([, n]) => n);
-      const rare = Math.log(1 + (parts.length - hits.length + 0.5) / (hits.length + 0.5));
-      for (const [p, n] of hits) score.set(p, (score.get(p) ?? 0) + (rare * n * 2.2) / (n + 1.2 * (0.25 + (0.75 * p.words.length) / mean)));
-    }
-    return [...score].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([p]) => ({ name: p.doc.name, text: p.text }));
+    return rank((await Promise.all(docs.map((d) => this.parts(d)))).flat(), query, limit).map((p) => ({ name: p.doc.name, text: p.text }));
   }
 
   /** What someone should have in mind for a job: policies in full while they fit, plus the best passages. */

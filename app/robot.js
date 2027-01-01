@@ -1,6 +1,7 @@
 // How everyone in the office moves, and how the robots are built. People are in human.js.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { strike } from './moves.js';
 
 const cache = new Map();
 const once = (key, make) => cache.get(key) ?? cache.set(key, make()).get(key);
@@ -20,6 +21,55 @@ function mesh(geo, mat, x = 0, y = 0, z = 0, parent) {
   return m;
 }
 export const group = (x, y, z, parent) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
+
+// ---------- food ----------
+const CM = 0.014; // a bit larger than life, so you can tell from above what it is
+const SHAPE = {
+  ball: () => new THREE.SphereGeometry(0.5, 20, 14),
+  dome: () => new THREE.SphereGeometry(0.5, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 2, 1),
+  box: () => new RoundedBoxGeometry(1, 1, 1, 2, 0.1),
+  disc: () => new THREE.CylinderGeometry(0.5, 0.5, 1, 28),
+  cone: () => new THREE.ConeGeometry(0.5, 1, 20),
+  ring: () => new THREE.TorusGeometry(0.34, 0.16, 12, 28).rotateX(Math.PI / 2).scale(1, 3.1, 1),
+  stick: () => new THREE.CapsuleGeometry(0.5, 2, 6, 14).rotateZ(Math.PI / 2).scale(1 / 3, 1, 1),
+  bowl: () => new THREE.LatheGeometry([[0, 0], [3.6, 0], [3.8, 0.8], [7, 4], [8, 7], [7.5, 7], [6.5, 4.2], [0, 1.2]].map(([x, y]) => new THREE.Vector2(x, y)), 32),
+};
+const clear = () => once('clear', () => new THREE.MeshStandardMaterial({ color: '#dff0f4', roughness: 0.06, transparent: true, opacity: 0.35, depthWrite: false }));
+/** One dish with what is on it, see food.js. It stands on y = 0. */
+function dish({ on, fill, parts }) {
+  const g = new THREE.Group();
+  const put = (shape, material, [w, h, d], [x, y, z] = [0, 0, 0], tilt = 0) => {
+    const m = mesh(once(`food ${shape}`, SHAPE[shape]), material, x, y + (shape === 'dome' || shape === 'bowl' ? 0 : h / 2), z, g);
+    m.scale.set(w, h, d);
+    m.rotation.z = (tilt * Math.PI) / 180;
+    return m;
+  };
+  const china = shell('#ffffff');
+  const inside = fill ? paint(fill, 0.5) : china;
+  const floor = { // draws the dish and says how high the food sits
+    plate() { put('disc', china, [25, 1, 25]); put('ring', china, [26, 1.4, 26], [0, 0.4, 0]); return 1; },
+    bowl() { put('bowl', china, [1.1, 1, 1.1]); put('disc', inside, [15.6, 0.6, 15.6], [0, 5, 0]); return 5.4; },
+    board() { put('box', paint('#8a5a35', 0.6), [30, 1.6, 27]); return 1.6; },
+    box() { put('box', inside, [12, 9.5, 8]); put('box', china, [12.2, 2, 8.2], [0, 3.6, 0]); return 7.5; },
+    glass() { put('disc', inside, [7.2, 11, 7.2], [0, 0.6, 0]); put('disc', clear(), [8.2, 14, 8.2]); return 11.4; },
+    mug() { put('disc', china, [9, 9, 9]); put('disc', inside, [7.8, 0.4, 7.8], [0, 8.8, 0]); const ear = put('ring', china, [6, 1.4, 6], [5, 4.4, 0]); ear.rotation.x = Math.PI / 2; return 9; },
+    hand: () => 0,
+  }[on]();
+  for (const x of parts) put(x.shape, paint(x.color, 0.55), [x.w, x.h, x.d], [x.x, x.y + floor, x.z], x.tilt);
+  g.scale.setScalar(CM);
+  return g;
+}
+/** What was ordered, laid out at these places. A place is [x, y, z]. */
+function lay(g, foods, places) {
+  g.clear();
+  foods.slice(0, places.length).forEach((f, i) => { const d = dish(f); d.position.set(...places[i]); g.add(d); });
+}
+/** Where food stands in front of somebody who sits: at the lunch table, at their desk, and at the boss's desk. */
+export const PLACES = {
+  lunch: [[0, 0.72, 0.64], [0.28, 0.72, 0.56], [-0.28, 0.72, 0.56], [0, 0.72, 0.9]],
+  desk: [[0.5, 0.765, 0.68], [-0.52, 0.765, 0.66], [0.62, 0.765, 1], [-0.62, 0.765, 1]],
+  boss: [[0.62, 0.765, 1.2], [-0.6, 0.765, 1.2], [1.02, 0.765, 1.2], [-0.62, 0.765, 0.86]],
+};
 
 // ---------- faces ----------
 const FACES = {
@@ -115,8 +165,11 @@ export class Figure {
         mesh(rounded(0.44, 0.02, 0.28, 0.008), paint('#7d5438', 0.5), 0.22, 0.04, 0.05, g);
         for (const x of [0.1, 0.23, 0.36]) mesh(tube(0.04, 0.034, 0.08), shell('#ffffff'), x, 0.09, 0.05, g);
       }),
+      dish: this.prop(0, (g) => { g.rotation.x = 1.5; }), // these two carry what was ordered
+      cup: this.prop(1, (g) => { g.rotation.x = 1.6; }),
     };
-    this.pose = { aL: 0, aR: 0, eL: -0.2, eR: -0.2, zL: 0.1, zR: 0.1, lL: 0, lR: 0, kL: 0, kR: 0, hx: 0, hy: 0, y: STAND, lean: 0 };
+    this.meal = group(0, 0, 0, this.root); // what stands in front of them
+    this.pose = { aL: 0, aR: 0, eL: -0.2, eR: -0.2, zL: 0.1, zR: 0.1, lL: 0, lR: 0, kL: 0, kR: 0, hx: 0, hy: 0, y: STAND, lean: 0, tilt: 0 };
     this.root.traverse((o) => (o.userData.robot = this));
   }
 
@@ -129,9 +182,29 @@ export class Figure {
     return g;
   }
 
-  /** mood: what the body is doing. See the switch below for the full set. */
-  animate(t, dt, { mood, walked, talking, prop, lookAt = 0 }) {
-    const p = { aL: 0, aR: 0, eL: -0.25, eR: -0.25, zL: 0.1, zR: 0.1, lL: 0, lR: 0, kL: 0, kR: 0, hx: 0, hy: lookAt, y: STAND + Math.sin(t * 2 + this.seed) * 0.005, lean: 0 };
+  /** What they carry, or have in front of them when place is one of PLACES. */
+  hold(foods, place) {
+    if (foods === this.foods && place === this.place) return;
+    [this.foods, this.place] = [foods, place];
+    const { dish: both, cup } = this.props;
+    for (const g of [both, cup, this.meal]) g.clear();
+    if (!foods) return;
+    if (place) return lay(this.meal, foods, PLACES[place]);
+    if (foods.length === 1 && ['glass', 'mug', 'hand'].includes(foods[0].on)) return lay(cup, foods, [[0, -0.06, 0]]);
+    if (foods.length > 1) mesh(rounded(0.26 * foods.length + 0.06, 0.02, 0.36, 0.008), paint('#7d5438', 0.5), 0.22, 0.03, 0.05, both);
+    const load = new THREE.Group();
+    both.add(load);
+    lay(load, foods, foods.map((_, i) => [0.22 + (i - (foods.length - 1) / 2) * 0.27, 0.04, 0.05]));
+    if (foods.length > 1) for (const d of load.children) d.scale.multiplyScalar(0.72);
+  }
+  /** Needs both hands for what they carry. */
+  get loaded() { return this.props.dish.children.length > 0; }
+
+  /** mood: what the body is doing. See the switch below for the full set. food: see hold(). */
+  animate(t, dt, { mood, walked, talking, prop, lookAt = 0, move, food = null, place = null }) {
+    this.hold(food, place);
+    if (food && !place) prop = this.loaded ? 'dish' : 'cup';
+    const p = { aL: 0, aR: 0, eL: -0.25, eR: -0.25, zL: 0.1, zR: 0.1, lL: 0, lR: 0, kL: 0, kR: 0, hx: 0, hy: lookAt, y: STAND + Math.sin(t * 2 + this.seed) * 0.005, lean: 0, tilt: 0, turn: 0 };
     const s = t + this.seed;
     const sit = () => { p.y += SIT - STAND; p.lL = p.lR = -1.5; p.kL = p.kR = 1.45; };
     let look = 'calm';
@@ -247,6 +320,10 @@ export class Figure {
         p.eR = -0.9;
         p.hx = Math.sin(s * 3) * 0.05;
         break;
+      case 'dance':
+        strike(p, move);
+        look = 'happy';
+        break;
       case 'cheer':
         p.aL = p.aR = -2.9 + Math.sin(s * 12) * 0.2;
         p.zL = p.zR = 0.35;
@@ -255,16 +332,16 @@ export class Figure {
       default:
         p.hy += Math.sin(s * 0.5) * 0.25;
     }
-    if (prop === 'tray' || prop === 'folder' || prop === 'paper') { p.aL = p.aR = -0.9; p.eL = p.eR = -0.6; }
-    if (prop === 'mug' && mood !== 'drink') { p.aR = -0.55; p.eR = -1.05; }
+    if (['tray', 'dish', 'folder', 'paper'].includes(prop)) { p.aL = p.aR = -0.9; p.eL = p.eR = -0.6; }
+    if ((prop === 'mug' || prop === 'cup') && mood !== 'drink') { p.aR = -0.55; p.eR = -1.05; }
     if (talking) {
       look = Math.sin(s * 14) > 0 ? 'talk' : 'calm';
-      if (mood !== 'type') { p.aL += Math.sin(s * 3) * 0.2 - 0.3; p.eL -= 0.5; }
+      if (mood !== 'type' && mood !== 'dance') { p.aL += Math.sin(s * 3) * 0.2 - 0.3; p.eL -= 0.5; }
       p.hx += Math.sin(s * 6) * 0.05;
     }
     if (look === 'calm' && (s % 4) < 0.13) look = 'blink';
 
-    const k = mood === 'walk' ? 1 - Math.exp(-22 * dt) : 1 - Math.exp(-9 * dt);
+    const k = mood === 'walk' || mood === 'dance' ? 1 - Math.exp(-22 * dt) : 1 - Math.exp(-9 * dt);
     const q = this.pose;
     for (const key in q) q[key] += (p[key] - q[key]) * k;
     const [L, R] = this.arms;
@@ -272,13 +349,13 @@ export class Figure {
     R.upper.rotation.set(q.aR, 0, q.zR);
     L.lower.rotation.x = q.eL;
     R.lower.rotation.x = q.eR;
-    this.legs[0].upper.rotation.x = q.lL;
-    this.legs[1].upper.rotation.x = q.lR;
+    this.legs[0].upper.rotation.set(q.lL, 0, -q.tilt);
+    this.legs[1].upper.rotation.set(q.lR, 0, -q.tilt);
     this.legs[0].lower.rotation.x = q.kL;
     this.legs[1].lower.rotation.x = q.kR;
     this.head.rotation.set(q.hx, q.hy, 0);
     this.body.position.y = q.y;
-    this.body.rotation.x = q.lean;
+    this.body.rotation.set(q.lean, p.turn, q.tilt);
     this.face.material = this.look(look);
     for (const [name, g] of Object.entries(this.props)) g.visible = name === prop;
   }

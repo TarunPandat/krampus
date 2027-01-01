@@ -2,10 +2,10 @@
 import { closeDialog, confirmDialog, desk, field, h, openDialog, scopes, setSettings, short, store } from './ui.js';
 import { transcribe } from './voice.js';
 
-const SOUND = /\.(mp3|m4a|wav|ogg|oga|opus|flac|aac|mp4|m4v|mov|webm|mkv)$/i;
+export const SOUND = /\.(mp3|m4a|wav|ogg|oga|opus|flac|aac|mp4|m4v|mov|webm|mkv)$/i;
 
 /** The words spoken in a recording, written down on this computer. */
-async function written(file, onState) {
+export async function written(file, onState) {
   const ctx = new OfflineAudioContext(1, 1, 16000); // decodes to what the speech model expects
   let sound;
   try { sound = await ctx.decodeAudioData(await file.arrayBuffer()); } catch { throw new Error(`Krampus cannot open the sound in ${file.name}. Try an MP3, M4A, WAV or MP4 file.`); }

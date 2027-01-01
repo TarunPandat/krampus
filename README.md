@@ -43,7 +43,7 @@ The app opens in demo mode with a full office, so you can look around before con
 
 - **Talk to everyone.** Type or speak in the bar at the bottom: "Plan our product launch and write the emails". Work is divided up and lands on the board.
 - **Talk to one person.** Click anyone. Ask what they are working on, why, and who gave it to them. Tell them to bring you a coffee, go to HR, ask a colleague something or take a new task from their manager. They get up and do it.
-- **Let them run it.** Write down what the company should reach, under Company, How it runs. When the board is empty the team looks at the goals and gives itself the next work. HR and managers hire on their own, and let people go when you tell them to. You can bring those back. Everyday questions are settled inside the team. You set how many people and how many tasks a day are allowed, and you can switch it all off.
+- **Let them run it.** Write down what the company should reach, under Company, How it runs. When the board is empty the team looks at the goals and gives itself the next work. HR and managers hire on their own. Krampus also counts who has too much to do and who has had nothing for a day, and HR then moves work, hires, or lets people go, two at most at a time. You can bring everyone back, tick *Always keep them* for the ones you need, type `/staff` to have it checked now, or switch it off under Company. Everyday questions are settled inside the team. You set how many people and how many tasks a day are allowed, and you can switch it all off.
 - **Decide what is critical.** Paying, deleting for good, sending or publishing in your name, and changing the system come to you first. Say yes, say no, or ask why.
 - **Give them tools.** They have their own browser and folder, and can write code and run commands. Ask to see something they made and it opens on your screen. If you allow it they also see your screen and use other apps. Every tool has a rule: ask when it is critical, ask every time, never ask, or not allowed. On Linux, using other apps needs `xdotool` and an X11 session.
 - **Connect services.** Mail, chat, calendars, files, issues and anything else that speaks [MCP](https://modelcontextprotocol.io), with rules for each service and each tool, for everyone, one department or one person.
@@ -107,15 +107,33 @@ Open Settings, then Connections. You sign in on the service's own page, and Kram
 
 Only connect servers you trust. A program you add runs on your computer with your rights.
 
+## The chat box
+
+Every chat has the same box: the office, and each of your people.
+
+- **Plus** attaches files and pictures. You can also drop them on a chat or paste them. They are kept in the folder `Attachments` of the office, so whoever gets the work can open them: PDF, Word, Excel, PowerPoint, text, pictures, and recordings, which are written down on your computer first.
+- **The waves** start a live voice chat. You talk, they answer aloud while they write, and then it is your turn again. Say "goodbye" or press End to hang up.
+- **The microphone** writes down what you say, so you can read it over before you send it.
+- **The square** stops an answer. What you send while somebody is answering comes next.
+- **A slash** lists the commands, much like in Claude Code: `/skills`, `/model`, `/effort`, `/permissions`, `/mcp`, `/memory`, `/status`, `/staff` and more, and every skill by its name. `/help` shows them all.
+
+**Running**, next to Team and Work, shows what is in use right now: which AI and how much of your plan is left, who works on what, every program your team started with its open ports, the skills in use and the connected services. You can open a port or stop a program there.
+
+**Skills.** If Claude Code is on your computer, your team can use the skills and commands you installed there. To add one, paste its link from GitHub or skills.sh and say "install this skill". People also write skills for themselves when they have learned something worth keeping.
+
+**They live here.** Ask for a burger and you get a burger, not a coffee. Ask for something the kitchen has never heard of and the AI works out what it looks like. Ask someone to dance, teach them a movement, or tell them to remember something: what they learned is under Company, and you can change it.
+
 ## Voice
 
-Press the microphone and speak. Speech is turned into text on your computer by Whisper. The model, about 80 MB, is downloaded from Hugging Face the first time and then kept. Replies can be read aloud with the voices built into your system.
+Press the microphone or the waves and speak. Speech is turned into text on your computer by Whisper. The model, about 80 MB, is downloaded from Hugging Face the first time and then kept. Replies can be read aloud with the voices built into your system.
 
 ## Your data
 
 - The office, chats, library and usage are saved in the app's own data folder on your computer.
 - Keys and sign-ins are encrypted with your system's key store.
 - What your agents need for a request, including parts of library documents, goes to the AI service you chose and nowhere else. There is no Krampus server and no tracking.
+- When an agent looks for a new skill, the few words it searches for go to skills.sh, the public collection. Set looking at websites to "Not allowed" under Settings, Tools and it stays at the skills you have.
+- Speech is turned into text on your computer, and files you attach stay in the office folder. What is in them goes to the AI you chose when somebody reads them.
 - With their file tools, agents reach only the `Krampus` folder in your home folder and the folders you share under Settings, Tools. Files that usually hold passwords or keys stay closed. Earlier versions of your files are kept when an agent changes them.
 - Commands are programs on your computer and are not locked into those folders. Plain ones, such as tests and builds, run without asking. The rest is looked at first, and comes to you when it is critical or unclear. That second look is done by an AI and can be wrong, so choose "Ask me every time" or "Not allowed" on a computer that holds something precious.
 - They have a browser of their own. They never fill in passwords or card numbers. You sign in there yourself if they should use a website.

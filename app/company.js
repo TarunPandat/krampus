@@ -150,7 +150,9 @@ function running(c, go, act) {
     rest ? h('p', { class: 'hint' }, `The team is waiting for you. ${rest.words}`) : null,
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.auto !== false, onchange: (e) => set({ auto: e.target.checked }) }), 'Work by themselves, and settle everyday questions without me'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.hiring !== false, onchange: (e) => set({ hiring: e.target.checked }) }), 'Hire new people without asking me'),
-    h('p', { class: 'hint' }, may.length ? `HR, department leads and managers may hire and hand out work. They let people go only when you tell them to. Right now: ${new Intl.ListFormat('en').format(may)}.` : 'Nobody can hire yet. Give someone the lead of a department, or hire for HR.'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.staffing !== false, onchange: (e) => set({ staffing: e.target.checked }) }), 'Check the workload, and let people go who have nothing to do'),
+    h('p', { class: 'hint' }, `Krampus counts who has too much to do and who has had nothing for a day. ${c.decides()} then moves work, hires${s.staffing === false ? '' : ' and lets people go, two at most at a time'}. You can bring everyone back, and under Edit you can say who always stays.`),
+    h('p', { class: 'hint' }, may.length ? `HR, department leads and managers may hire and hand out work. Right now: ${new Intl.ListFormat('en').format(may)}.` : 'Nobody can hire yet. Give someone the lead of a department, or hire for HR.'),
     h('div', { class: 'pair' },
       field('Most people in the company', number('maxPeople', 1, 80)),
       field('Most tasks they give themselves in a day', number('maxTasks', 0, 500), `${c.tasksLeft()} left today`)),
@@ -159,6 +161,8 @@ function running(c, go, act) {
     h('p', { class: 'hint' }, 'Working by themselves uses your AI, also while you do something else. A monthly limit stops it.'),
     h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn', onclick: () => openSettings('usage') }, 'Set a monthly limit'),
-      h('button', { type: 'button', class: 'btn', onclick: () => openSettings('tools') }, 'What they may do on this computer')),
+      h('button', { type: 'button', class: 'btn', onclick: () => openSettings('tools') }, 'What they may do on this computer'),
+      h('button', { type: 'button', class: 'btn', onclick: () => c.memory() }, 'What they have learned'),
+      h('button', { type: 'button', class: 'btn', onclick: () => { c.checkTeam(); toast('Checking the team. The answer comes in the office chat.'); } }, 'Check the team now')),
   ];
 }

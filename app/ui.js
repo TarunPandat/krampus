@@ -24,6 +24,11 @@ const icon = (d) => () => {
 };
 export const ICON = {
   mic: icon('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>'),
+  plus: icon('<path d="M12 5v14M5 12h14"/>'),
+  wave: icon('<path d="M4 11v2M8 8v8M12 4v16M16 8v8M20 11v2"/>'),
+  send: icon('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  stop: icon('<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>'),
+  file: icon('<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>'),
   sound: icon('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>'),
   muted: icon('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="m17 9 5 6M22 9l-5 6"/>'),
   people: icon('<circle cx="9" cy="8" r="3.4"/><path d="M3 20c0-4 2.6-6 6-6s6 2 6 6"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16.5 14.2c2.9 0 4.5 1.8 4.5 4.8"/>'),

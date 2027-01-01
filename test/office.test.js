@@ -193,8 +193,8 @@ test('demo chat: knows the everyday things a boss says', async () => {
   assert.match(got[1], /summer party/);
   assert.match(got[2], /You did, Boss/);
   assert.deepEqual(got.slice(3), [
-    ['bring', 'coffee'], ['ask_for_work', 'Omar'], ['go_to', 'HR'], ['ask_colleague', 'Lena', 'sick leave'], ['tell_colleague', 'Omar', 'the launch is Friday'],
-    ['go_to', 'boss'], ['stop_task', 'Poster'], ['create_task', 'draft a menu', 'draft a menu', 'Mei'],
+    ['bring', [{ name: 'coffee' }], ''], ['ask_for_work', 'Omar'], ['go_to', 'HR', ''], ['ask_colleague', 'Lena', 'sick leave'], ['tell_colleague', 'Omar', 'the launch is Friday'],
+    ['go_to', 'boss', ''], ['stop_task', 'Poster'], ['create_task', 'draft a menu', 'draft a menu', 'Mei'],
     ['hire_colleague', 'Data analyst', '', '', '', 'Boss asked for it.'], ['dismiss_colleague', ['Omar', 'Lena'], 'Boss asked for it.'], ['dismiss_colleague', ['Omar'], 'Boss asked for it.'], ['tell_colleague', 'Omar', 'we go live'],
   ]);
 });

@@ -5,6 +5,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { hasDesks } from './plan.js';
 import { Robot, ball, glow, hash, mesh, paint, rounded, tube } from './robot.js';
+import { MEALS, foodNamed } from './food.js';
+import { BEAT, moveAt } from './moves.js';
 import { Human } from './human.js';
 import { build, car, tree } from './furniture.js';
 import { FLOOR, blob, glass, lettering, metal, outside, slab, tint, view, wallShade, wood } from './materials.js';
@@ -507,9 +509,9 @@ export class World {
         const yaw = Math.atan2(eyes.x - bot.x, eyes.z - bot.z) - bot.ry;
         lookAt = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(yaw), Math.cos(yaw))));
       }
-      r.robot.animate(t, dt, { mood, walked: bot.walked, talking: !!bot.say && !walking, prop: propOf(bot, walking), lookAt });
+      r.robot.animate(t, dt, { mood, walked: bot.walked, talking: !!bot.say && !walking, prop: propOf(bot, walking), ...foodOf(bot, walking, mood, r, sim), lookAt, move: mood === 'dance' ? danceOf(bot, sim.now) : null });
     }
-    for (const fn of this.moving) fn({ busy, working, bots, t, dt });
+    for (const fn of this.moving) fn({ busy, working, bots, t, dt, served: sim.served });
     if (this.mayDraw(talking)) this.renderer.render(this.scene, this.camera);
     this.label();
   }
@@ -570,6 +572,17 @@ function moodOf(bot, walking, people) {
   if (bot.act === 'chat') return bot.spot.game ? 'bat' : bot.spot.sit ? 'sit' : 'explain';
   if (bot.act === 'rest') return bot.spot.sit ? 'nap' : people ? 'play' : 'sleep';
   return { desk: 'sit', lunch: 'eat', coffee: 'drink', toilet: 'toilet', sink: 'wash', tray: 'carry', deliver: 'carry', collect: 'carry' }[bot.act] ?? 'stand';
+}
+
+/** Alone they start at the beginning. Together everyone is at the same move, whenever they arrived. */
+const danceOf = ({ until, step }, now) => moveAt(step.moves, (step.together ? now : now - (until - step.secs)) / BEAT);
+
+/** What they carry, have on the table or got served at their desk. */
+function foodOf(bot, walking, mood, r, sim) {
+  if (bot.act === 'errand' && bot.step.food && (walking || mood === 'drink')) return { food: bot.step.food };
+  if (!walking && mood === 'eat') return { food: (r.meal ??= bot.step?.food ?? [foodNamed(MEALS[Math.floor(Math.random() * MEALS.length)])]), place: 'lunch' };
+  r.meal = null;
+  return !walking && bot.act === 'desk' ? { food: sim.served.get(bot.id) ?? null, place: 'desk' } : {};
 }
 
 function propOf(bot, walking) {

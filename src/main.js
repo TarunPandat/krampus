@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell, systemPreferences } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -13,9 +13,9 @@ import { Library } from './library.js';
 import { BACK, Connections, PRESETS, concerns, words } from './mcp.js';
 import { Gate, KINDS, RULES } from './rules.js';
 import * as screen from './screen.js';
-import { shellPath } from './shell.js';
+import { endAll, programCount, programs, shellPath, stopProgram, watch } from './shell.js';
 import { Renewing, chatGPT, claudeConsole, openRouter } from './signin.js';
-import { Skills } from './skills.js';
+import { Skills, parseInstall } from './skills.js';
 import { Usage } from './usage.js';
 import { Workspace, inside } from './workspace.js';
 
@@ -62,7 +62,7 @@ let skills;
 let services;
 let browser;
 let main; // the office window
-const CHOICES = ['main', 'backup', 'effort', 'limit', 'boss', 'speak', 'language', 'look', 'auto', 'hiring', 'maxPeople', 'maxTasks']; // what the page may set
+const CHOICES = ['main', 'backup', 'effort', 'limit', 'boss', 'speak', 'language', 'look', 'auto', 'hiring', 'maxPeople', 'maxTasks', 'fromClaude', 'staffing']; // what the page may set
 const saveConfig = () => writeJSON('config.json', config);
 
 // ---------- keys and sign-ins ----------
@@ -147,6 +147,12 @@ function yourBrowser() {
   return { signal: signingIn.signal, open: (url) => shell.openExternal(url) };
 }
 
+/** What Claude Code has installed is there for the team too, unless the boss says no. */
+const claudes = () => (config.fromClaude ? skills.claude : []);
+const shownClaudes = () => claudes().map(({ name, description, byHand }) => ({ name, description: description.slice(0, 160), byHand }));
+/** Tells the page that something changed that it did not do itself. */
+const tell = () => main?.webContents.send('event', { type: 'settings', settings: connections() });
+
 const connections = () => ({
   providers: PROVIDERS.map((p) => {
     const saved = config.links[p.id] ?? {};
@@ -190,11 +196,33 @@ function connected(p, list, extra = {}) {
 }
 
 // ---------- requests from the page ----------
-const jobs = new Map(); // id -> { abort, waiting: Map of questions put to the page }
+/** Pictures go to the AI no larger than it can see. */
+function shrink(data) {
+  const picture = nativeImage.createFromBuffer(data);
+  const { width, height } = picture.getSize();
+  const most = 1568;
+  if (picture.isEmpty() || (Math.max(width, height) <= most && data.length < 1_500_000)) return null;
+  const small = Math.max(width, height) > most ? picture.resize(width > height ? { width: most } : { height: most }) : picture;
+  return { media: 'image/jpeg', data: small.toJPEG(85).toString('base64') };
+}
+/** A file from a chat, as part of a message: a picture, a scan or its text. */
+async function opened(file) {
+  const named = (text) => ({ type: 'text', text: `<attached file="${file}">\n${text}\n</attached>` });
+  try {
+    const out = await files.read(file);
+    if (out.images) return [named('The picture comes next.'), ...out.images.map((x) => ({ type: 'file', name: file, ...x }))];
+    return [named(out.length > 60_000 ? `${out.slice(0, 60_000)}\n(There is more. read_file shows the rest.)` : out)];
+  } catch (err) {
+    if (/scan without/.test(err.message)) return [named('A scanned document. It comes next.'), { type: 'file', name: file, media: 'application/pdf', data: readFileSync((await files.resolve(file)).full).toString('base64') }];
+    return [named(`It cannot be shown here: ${err.message} It is saved, so a tool or a command may still open it.`)];
+  }
+}
+
+const jobs = new Map(); // id -> { abort, waiting: Map of questions put to the page, and what they are doing: who, kind, title, since, ai, model, effort, step, skills, tokens }
 let signingIn;
 
 /** The tools one colleague has for this job, and the words that explain them. */
-function outsideFor(kind, me, { call, signal, links, asked }) {
+function outsideFor(kind, me, { call, signal, links, asked, said, job }) {
   if (kind === 'advise' || kind === 'settle') return {};
   const judge = (request) => brain.judge(links, { ...request, asked }, { signal, onUsage: (u) => usage.add(u, me.name) });
   const gate = new Gate(async (request) => JSON.parse(await call('approve', request)), judge);
@@ -202,14 +230,38 @@ function outsideFor(kind, me, { call, signal, links, asked }) {
   const mine = (x) => x.on && (all || concerns(x.scopeOf ?? x.scope, me));
   const known = skills.index.filter(mine);
   const readSkill = async (skill, file) => {
-    if (!known.some((s) => s.name === skill)) throw new Error(`You have no skill called ${skill}.`);
+    if (!known.some((s) => s.name === skill)) {
+      const other = config.fromClaude && skills.ofClaude(skill);
+      if (!other) throw new Error(`You have no skill called ${skill}. Look with find_skill.`);
+      job.skills.add(other.name);
+      return skills.readClaude(other.name, file);
+    }
+    job.skills.add(skill);
     const text = await skills.read(skill, file);
     return file ? text : `${text}\n\n[This skill's folder is ${skills.folder(skill)}. Its files: ${(await skills.files(skill)).join(', ')}]`;
   };
+  const plainly = (link) => link.trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+  const school = {
+    asked: (link) => /\w\/\w/.test(plainly(link)) && said.toLowerCase().includes(plainly(link)), // the boss's own words, not something they read somewhere
+    async install(link, names) { const out = await skills.install(link, names); tell(); return out; },
+    async find(text) {
+      const own = skills.fitting(text, known).map((s) => `- ${s.name}: ${s.description.slice(0, 220)}`);
+      const open = rules().browse === 'never' ? null : await fetch(`https://skills.sh/api/search?limit=5&q=${encodeURIComponent(text.slice(0, 100))}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }).then((r) => r.json()).catch(() => null);
+      const more = (open?.skills ?? []).map((s) => `- ${s.name}: https://skills.sh/${s.id}`);
+      return `${own.length ? `You have these, open one with read_skill:\n${own.join('\n')}` : 'You have none for this.'}${more.length ? `\n\nOthers have published these. They are not installed and nobody here has checked them. install_skill adds one, if you need it:\n${more.join('\n')}` : ''}`;
+    },
+    async save({ name, description, steps }) {
+      const old = skills.index.find((s) => s.name === name);
+      if (old && !old.source.startsWith('Learned by')) throw new Error('The boss added a skill with that name. Take another name.');
+      await skills.write({ name, description, text: steps, source: `Learned by ${me.name}` });
+      tell();
+      return `Everyone in the team knows ${name} now.`;
+    },
+  };
   return {
-    tools: all ? [] : hands({ me, files, gate, rules, signal, browser, screen, connections: services, skills: known, readSkill }),
+    tools: all ? [] : hands({ me, files, gate, rules, signal, browser, screen, connections: services, skills: known, readSkill, school }),
     equipment: equipment({
-      files, words: config.words, skills: known, canBrowse: rules().browse !== 'never', canSee: rules().look !== 'never',
+      files, words: config.words, skills: known, canBrowse: rules().browse !== 'never', canSee: rules().look !== 'never', more: claudes().filter((s) => !s.byHand).length,
       services: config.services.filter(mine).filter((s) => services.live.get(s.id)?.state === 'on').map((s) => ({ name: s.name, scope: s.scopeOf })),
     }),
   };
@@ -218,7 +270,7 @@ function outsideFor(kind, me, { call, signal, links, asked }) {
 const about = () => ({ library: library.index, usage: usage.summary() });
 
 const handlers = {
-  load: () => ({ office: readJSON('office.json', null), ...connections(), ...about() }),
+  load: () => ({ office: readJSON('office.json', null), ...connections(), ...about(), claude: shownClaudes() }),
   save: (office) => writeJSON('office.json', office),
 
   async connect({ id, key, baseURL }) {
@@ -299,8 +351,8 @@ const handlers = {
 
   /** Runs one piece of thinking. Progress goes out as events; parent is the job that asked for it. */
   async job({ id, kind, brain: who, effort, parent, ...data }, sender) {
-    if (!['plan', 'chat', 'work', 'advise', 'assign', 'settle'].includes(kind)) throw new Error('Unknown request.');
-    const job = { abort: new AbortController(), waiting: new Map() };
+    if (!['plan', 'chat', 'work', 'advise', 'assign', 'settle', 'staff'].includes(kind)) throw new Error('Unknown request.');
+    const job = { abort: new AbortController(), waiting: new Map(), who: String(data.me.name), kind, title: data.task?.title, since: Date.now(), step: '', skills: new Set(), tokens: 0 };
     const above = jobs.get(parent)?.abort.signal;
     const signal = above ? AbortSignal.any([above, job.abort.signal]) : job.abort.signal;
     const emit = (event) => !sender.isDestroyed() && sender.send('event', { id, ...event });
@@ -310,6 +362,7 @@ const handlers = {
       const hard = [effort, config.effort].find((x) => EFFORTS.includes(x)); // their own, or everyone's. Neither: each kind of work has its own
       const links = linksFor(who).map((l) => ({ ...l, effort: hard }));
       name = links[0]?.name;
+      Object.assign(job, { ai: name, model: links[0]?.model, effort: hard });
       const over = links.length && usage.over(config.limit);
       if (over) return { error: over };
       const me = { name: data.me.name, dept: data.me.dept };
@@ -322,16 +375,18 @@ const handlers = {
         emit({ type: 'call', call: n, name: what, input });
       });
       if (links.length) await services.ready();
+      const said = [data.asked, ...(data.history ?? []).filter((m) => m.role === 'user' && !m.content.startsWith('<event>')).map((m) => m.content)].filter(Boolean).join('\n');
       const all = {
-        ...data, boss: config.boss, signal, ...(links.length && outsideFor(kind, me, { call, signal, links, asked: data.asked })),
-        know: links.length ? await library.brief(about, me) : null,
+        ...data, attached: links.length ? await Promise.all((data.attached ?? []).map(opened)) : [], boss: config.boss, signal, ...(links.length && outsideFor(kind, me, { call, signal, links, asked: data.asked, said, job })),
+        know: links.length ? { ...await library.brief(about, me), skills: kind === 'work' && config.fromClaude ? skills.fitting(about, [], 6) : [] } : null,
         search: (query) => library.search(query, me),
         call, // asks the office, on the page, to do something. Resolves with what came of it
         onText: (delta, reset) => emit({ type: 'text', delta, reset: !!reset }),
-        onStep: (text) => emit({ type: 'step', text }),
+        onStep: (text) => { job.step = text; emit({ type: 'step', text }); },
         onBroke: (from) => broke.add(from),
         onUsage: (u) => {
           broke.delete(u.provider);
+          Object.assign(job, { ai: PROVIDERS.find((p) => p.id === u.provider)?.name ?? job.ai, model: u.model, tokens: job.tokens + u.input + u.output }); // the backup may have taken over
           usage.add(u, data.me.name);
           emit({ type: 'usage', usage: usage.summary() });
           if (jobs.has(id) && (job.over = usage.over(config.limit))) job.abort.abort(); // long work stops at the limit too
@@ -351,6 +406,22 @@ const handlers = {
     const waiting = jobs.get(id)?.waiting.get(call);
     if (error) waiting?.fail(new Error(error));
     else waiting?.done(String(text ?? ''));
+  },
+
+  /** Everything that is in use right now. */
+  async running() {
+    return {
+      jobs: [...jobs].map(([id, { abort: _abort, waiting: _waiting, skills: used, over: _over, ...job }]) => ({ id, ...job, skills: [...used] })),
+      programs: await programs(),
+      pages: browser.pages(),
+      services: services.describe().filter((s) => s.on).map(({ name, state }) => ({ name, state })),
+    };
+  },
+  stopProgram({ id }) { stopProgram(id); },
+  /** Only what the team has running, in your own browser. */
+  async openPort({ port }) {
+    if (!(await programs()).some((p) => p.ports.includes(port))) throw new Error('Nothing of your team is running there any more.');
+    await shell.openExternal(`http://localhost:${Number(port)}`);
   },
 
   // ---------- library ----------
@@ -442,11 +513,24 @@ const handlers = {
     const { filePaths } = await dialog.showOpenDialog(main, { title: 'Choose a folder with a SKILL.md', buttonLabel: 'Look inside', properties: ['openDirectory'] });
     return { found: filePaths[0] ? await skills.find(filePaths[0]) : null };
   },
+  /** From what the boss typed: a link, or a whole install line. */
+  async installSkill({ text }) { const { link, names } = parseInstall(String(text)); return { ...await skills.install(link, names), ...connections() }; },
+  async claudeSkills() { await skills.refresh(); return { claude: shownClaudes() }; },
   async addSkill({ key }) { await skills.add(key); return connections(); },
   async writeSkill(skill) { await skills.write(skill); return connections(); },
   async changeSkill(change) { skills.change(change); return connections(); },
   async dropSkill({ name }) { await skills.remove(name); return connections(); },
-  async readSkill({ name }) { return { text: await skills.read(name), files: await skills.files(name) }; },
+  async readSkill({ name, claude }) { return claude ? { text: await skills.readClaude(name) } : { text: await skills.read(name), files: await skills.files(name) }; },
+
+  /** A file the boss put in a chat. The whole team can open it from then on. words: what was said in a recording. */
+  async attach({ name, bytes, words }) {
+    const data = Buffer.from(bytes);
+    if (data.length > 100_000_000) throw new Error(`${name} is larger than 100 MB. Share its folder instead, with /add-dir.`);
+    const at = await files.keep('Attachments', String(name), data);
+    const text = words && await files.keep('Attachments', `${path.basename(at)}.txt`, String(words));
+    const picture = nativeImage.createFromBuffer(data);
+    return { path: text || at, name: path.basename(at), thumb: picture.isEmpty() ? '' : `data:image/jpeg;base64,${picture.resize({ height: 160 }).toJPEG(75).toString('base64')}` };
+  },
 
   // Shown in the file manager, never launched: an agent could have written a script.
   async reveal({ file, earlier }) {
@@ -494,19 +578,22 @@ function openWindow() {
 app.whenReady().then(async () => {
   if (!app.isPackaged) app.dock?.setIcon(ICON); // or npm start shows the Electron icon
   mkdirSync(app.getPath('userData'), { recursive: true });
-  config = { links: {}, main: 'claude', backup: '', effort: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, rules: {}, words: '', folders: [], services: [], ...readJSON('config.json', {}) };
+  config = { links: {}, main: 'claude', backup: '', effort: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, fromClaude: true, staffing: true, rules: {}, words: '', folders: [], services: [], ...readJSON('config.json', {}) };
   useOwnClaude();
   skills = new Skills(path.join(realpathSync(app.getPath('userData')), 'skills'), readJSON('skills.json', []), (index) => writeJSON('skills.json', index));
   const own = realpathSync(app.getPath('userData')); // rules and sign-ins live here, so agents never get in, except to read skills
-  files = new Workspace(process.env.KRAMPUS_FOLDER ?? path.join(os.homedir(), 'Krampus'), () => [...config.folders, { path: skills.root, write: false, skill: true }], (p) => inside(own, p) && !inside(skills.root, p), path.join(own, 'earlier versions'));
-  services = new Connections({ list: () => config.services, store: storeOf, version: app.getVersion(), changed: () => main?.webContents.send('event', { type: 'settings', settings: connections() }) });
+  files = new Workspace(process.env.KRAMPUS_FOLDER ?? path.join(os.homedir(), 'Krampus'), () => [...config.folders, ...[skills.root, ...(config.fromClaude ? skills.places : [])].map((p) => ({ path: p, write: false, skill: true }))], (p) => inside(own, p) && !inside(skills.root, p), path.join(own, 'earlier versions'));
+  services = new Connections({ list: () => config.services, store: storeOf, version: app.getVersion(), changed: tell });
+  files.shrink = shrink;
+  watch.changed = () => main?.webContents.send('event', { type: 'programs', count: programCount() });
+  if (!CHECKING) skills.refresh().then(() => main?.webContents.send('event', { type: 'settings', settings: { claude: shownClaudes() } })).catch(() => {}); // the office does not wait for it
   browser = new Browser((p) => files.resolve(p).then(() => true));
   library = new Library(at('library'), readJSON('library.json', []), (index) => writeJSON('library.json', index));
   usage = new Usage(readJSON('usage.json', {}), (data) => writeJSON('usage.json', data));
   protocol.handle('app', serve);
   session.defaultSession.setPermissionRequestHandler((wc, permission, allow, details) => {
     const ours = details.requestingUrl.startsWith(`${ORIGIN}/`);
-    allow(ours && (permission === 'notifications' || (permission === 'media' && !details.mediaTypes?.includes('video'))));
+    allow(ours && (['notifications', 'clipboard-sanitized-write'].includes(permission) || (permission === 'media' && !details.mediaTypes?.includes('video'))));
   });
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(name, async (e, data) => {
@@ -524,5 +611,5 @@ app.on('second-instance', () => {
   if (main?.isMinimized()) main.restore();
   main?.focus();
 });
-app.on('before-quit', () => { for (const job of jobs.values()) job.abort.abort(); browser?.closeAll(); services?.closeAll(); }); // or their programs would go on without us
+app.on('before-quit', () => { for (const job of jobs.values()) job.abort.abort(); browser?.closeAll(); services?.closeAll(); endAll(); }); // or their programs would go on without us
 app.on('window-all-closed', () => process.platform !== 'darwin' && app.quit());

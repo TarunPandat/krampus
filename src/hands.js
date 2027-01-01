@@ -2,7 +2,7 @@
 import { stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { critical } from './rules.js';
-import { runCommand } from './shell.js';
+import { readProgram, runCommand, startProgram, stopProgram } from './shell.js';
 
 export const str = (description) => ({ type: 'string', description });
 const int = (description) => ({ type: 'integer', description });
@@ -17,9 +17,9 @@ const SHOWS = /\.(html?|pdf|txt|md|csv|json|png|jpe?g|gif|webp|svg|docx|xlsx|ppt
 
 /**
  * rules() gives the boss's rules as they are now. gate asks the boss. Tools marked heavy belong to work at a desk, not to a chat.
- * browser, screen, connections and skills may be left out.
+ * browser, screen, connections, skills and school may be left out. school: finding, installing and writing skills.
  */
-export function hands({ me, files, gate, rules, signal, browser, screen, connections, skills = [], readSkill }) {
+export function hands({ me, files, gate, rules, signal, browser, screen, connections, skills = [], readSkill, school }) {
   const rule = (kind) => () => rules()[kind] ?? 'ask';
   const on = (kind) => rule(kind)() !== 'never';
   const shared = files.places().some((p) => !p.skill);
@@ -38,7 +38,7 @@ export function hands({ me, files, gate, rules, signal, browser, screen, connect
       run: async (i) => (await files.list(i.folder)).join('\n') || 'The folder is empty.',
     },
     {
-      name: 'read_file', description: 'Read a text file, or look at a picture.',
+      name: 'read_file', description: 'Read a file: text, code, PDF, Word, Excel or PowerPoint. Or look at a picture.',
       schema: object({ path: str(where), from_line: int('First line, for long files'), lines: int('How many lines, up to 2000') }, ['from_line', 'lines']),
       step: (i) => `Reading ${i.path}`,
       run: (i) => files.read(i.path, Math.max(1, i.from_line ?? 1), Math.min(2000, Math.max(1, i.lines ?? 2000))),
@@ -67,13 +67,27 @@ export function hands({ me, files, gate, rules, signal, browser, screen, connect
 
   if (on('run')) {
     tools.push({
-      name: 'run_command', heavy: true, description: `Run a command (${process.platform === 'win32' ? 'cmd.exe' : 'shell'}, ${process.platform}) and get its output: tests, builds, git, scripts. It must finish by itself: no servers, watchers or programs that ask questions.`,
+      name: 'run_command', heavy: true, description: `Run a command (${process.platform === 'win32' ? 'cmd.exe' : 'shell'}, ${process.platform}) and get its output: tests, builds, git, scripts. It must finish by itself and not ask questions. Use start_program for servers and watchers.`,
       schema: object({ command: str('The command'), folder: str('Folder to run it in. Leave out for your own folder'), seconds: int('How long it may take, up to 600. Normally 120') }, ['folder', 'seconds']),
       step: (i) => `Running ${i.command.length > 60 ? `${i.command.slice(0, 60)}…` : i.command}`,
       run: async (i) => {
         const { full, place } = await files.resolve(i.folder ?? '.', { folder: true });
-        return gate.pass(rule('run'), { key: `run:${full}:${i.command}`, all: 'this same command', what: `Run a command in ${place.own ? 'their own folder' : full}`, detail: i.command, critical: critical.command(i.command) }, () => runCommand(i.command, { cwd: full, signal, seconds: i.seconds }));
+        return gate.pass(rule('run'), { key: `run:${full}:${i.command}`, all: 'this same command', what: `Run a command in ${place.own ? 'their own folder' : full}`, detail: i.command, critical: critical.command(i.command) }, () => runCommand(i.command, { cwd: full, signal, seconds: i.seconds, who: me.name }));
       },
+    }, {
+      name: 'start_program', description: 'Start something that keeps running after you are done, such as a development server or a watcher. You get its number, its address and what it said so far. The boss sees it under Running and can stop it there. Look with read_program first whether it is running already.',
+      schema: object({ command: str('The command'), folder: str('Folder to run it in. Leave out for your own folder') }, ['folder']),
+      step: (i) => `Starting ${i.command.length > 60 ? `${i.command.slice(0, 60)}…` : i.command}`,
+      run: async (i) => {
+        const { full, place } = await files.resolve(i.folder ?? '.', { folder: true });
+        return gate.pass(rule('run'), { key: `run:${full}:${i.command}`, all: 'this same command', what: `Start a program that keeps running in ${place.own ? 'their own folder' : full}`, detail: i.command, critical: critical.command(i.command) }, () => startProgram(i.command, { cwd: full, signal, who: me.name }));
+      },
+    }, {
+      name: 'read_program', description: 'See which programs the team has running and on which ports, or the latest output of one.',
+      schema: object({ number: int('Its number. Leave out for the list') }, ['number']), step: () => 'Checking what is running', run: (i) => readProgram(i.number),
+    }, {
+      name: 'stop_program', description: 'Stop a program that start_program started.',
+      schema: object({ number: int('Its number') }), step: (i) => `Stopping program ${i.number}`, run: async (i) => { stopProgram(i.number); return 'It is stopping.'; },
     });
   }
 
@@ -152,17 +166,36 @@ export function hands({ me, files, gate, rules, signal, browser, screen, connect
     });
   }
 
-  if (skills.length) {
+  if (skills.length || school) {
     tools.push({
-      name: 'read_skill', description: 'Read how to do a kind of work, before you start on it. Your skills are listed in your instructions.',
+      name: 'read_skill', description: 'Read how to do a kind of work, before you start on it.',
       schema: object({ name: str('Name of the skill'), file: str('Another file the skill mentions') }, ['file']), step: (i) => `Reading the skill ${i.name}`, run: (i) => readSkill(i.name, i.file),
+    });
+  }
+  if (school) {
+    tools.push({
+      name: 'find_skill', description: 'Look for a skill: a description of how to do a kind of work well. Searches the ones you have and the public collection at skills.sh. Use it when work is new to you.',
+      schema: object({ words: str('What the work is about, in a few words') }), step: (i) => `Looking for a skill for “${i.words}”`, run: (i) => school.find(i.words),
+    }, {
+      name: 'install_skill', description: 'Install a skill for the whole team from a link: GitHub, skills.sh or the address of a SKILL.md. Use it when the boss tells you to install or add one, or when find_skill shows a public one you need. The boss is asked unless they gave you the link.',
+      schema: object({ link: str('The link, exactly as it was given'), names: { type: 'array', items: { type: 'string' }, description: 'Which skills, when the link holds several. ["all"] for every one. Leave out if you do not know' } }, ['names']),
+      step: (i) => `Installing a skill from ${i.link.replace(/^https?:\/\//, '').slice(0, 60)}`,
+      run: (i) => gate.pass(() => 'auto', { key: `skill:${i.link}`, what: `Install ${i.names?.length ? i.names.join(', ') : 'a skill'} for the whole team`, detail: `From ${i.link}\n\nYour team follows what a skill says, and a skill can bring scripts. Add only what you trust.`, critical: !school.asked(i.link) }, async () => {
+        const { added, choices } = await school.install(i.link, i.names);
+        return choices ? `There are ${choices.length} skills there: ${choices.join(', ')}. Nothing is installed yet. Call this again with the names the boss means, or ask which.` : `Installed: ${added.map((s) => `${s.name} (${s.description})`).join('; ')}. Everyone can use it now with read_skill. The boss can also type /${added[0].name} in any chat.`;
+      }),
+    }, {
+      name: 'save_skill', description: 'Write down how a kind of work is done, after you worked it out and it went well, so that you and your colleagues know it from now on. Also to improve a skill the team wrote earlier.',
+      schema: object({ name: str('Small letters, numbers and hyphens, such as weekly-report'), description: str('When to use it, in one or two sentences'), steps: str('How to do it: the steps, what to watch out for, commands and examples that worked. No passwords or private facts') }),
+      step: (i) => `Learning something new: ${i.name}`,
+      run: (i) => gate.pass(rule('change'), { key: `learn:${i.name}`, all: `the skill ${i.name}`, what: `Save a new skill for the team: ${i.name}`, detail: cut(`${i.description}\n\n${i.steps}`), critical: null }, () => school.save(i)),
     });
   }
   return [...tools, ...(connections?.tools(me, gate, signal) ?? [])];
 }
 
 /** What to tell agents about all this. A scope is only named when not everyone has the thing. */
-export function equipment({ files, words, skills, services, canBrowse, canSee }) {
+export function equipment({ files, words, skills, services, canBrowse, canSee, more = 0 }) {
   const only = (s) => (!s.scope || s.scope === 'all' ? '' : ` (only ${s.scope.replace(/^\w+:/, '')})`);
   const places = files.places().filter((p) => !p.skill);
   const lines = [
@@ -172,6 +205,7 @@ export function equipment({ files, words, skills, services, canBrowse, canSee })
     canBrowse && 'A web browser of your own.',
     canSee && 'Pictures of the boss’s screen, when they agree.',
     skills.length && `Skills, which are instructions for a kind of work. Read the one that fits with read_skill before you start:\n${skills.map((s) => `  - ${s.name}${only(s)}: ${s.description}`).join('\n')}`,
+    more && `${more} more skills that came with Claude Code, for almost every kind of work. find_skill shows which fit, read_skill opens one.`,
   ].filter(Boolean);
   return `Outside the office, people here can use:
 ${lines.map((l) => `- ${l}`).join('\n')}

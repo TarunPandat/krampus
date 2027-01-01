@@ -8,8 +8,8 @@ import { invalid } from '../src/ai.js';
 import { hands } from '../src/hands.js';
 import { Connections, lookUp, openable, ruleFor, unpack, words } from '../src/mcp.js';
 import { Gate, critical, visible } from '../src/rules.js';
-import { cleanEnv, runCommand } from '../src/shell.js';
-import { Skills, parse, parseLink } from '../src/skills.js';
+import { cleanEnv, endAll, portsIn, programCount, programs, readProgram, runCommand, startProgram, stopProgram } from '../src/shell.js';
+import { Skills, parse, parseInstall, parseLink } from '../src/skills.js';
 import { Workspace } from '../src/workspace.js';
 
 process.env.SHELL = '/bin/sh'; // your own shell may take seconds to start
@@ -207,5 +207,58 @@ test('skills: read first, then installed, and kept inside their folder', async (
   await assert.rejects(skills.read('weekly-report'), /no skill/);
   assert.throws(() => parse('---\nname: ../evil\ndescription: x\n---\n'), /small letters/);
   assert.deepEqual(parseLink('https://github.com/a/b/tree/main/skills/pdf'), { owner: 'a', repo: 'b', ref: 'main', dir: 'skills/pdf' });
-  assert.throws(() => parseLink('https://evil.example/a/b'), /GitHub link/);
+  assert.throws(() => parseLink('https://evil.example/a/b'), /link from GitHub or skills\.sh/);
+  assert.deepEqual(parseLink('https://skills.sh/a/b/pdf'), { owner: 'a', repo: 'b', ref: 'HEAD', dir: '', pick: 'pdf' });
+  assert.deepEqual(parseInstall('npx skills add https://github.com/a/b --skill pdf'), { link: 'https://github.com/a/b', names: ['pdf'] });
+  await fs.mkdir(path.join(from, 'skills/tone'), { recursive: true });
+  await fs.writeFile(path.join(from, 'skills/tone/SKILL.md'), '---\nname: tone\ndescription: Ours\n---\nHi');
+  assert.deepEqual(await skills.install(from), { choices: ['tone', 'weekly-report'] }); // it says what there is rather than guessing
+  assert.equal((await skills.install(from, ['weekly-report'])).added[0].name, 'weekly-report');
+});
+
+test('skills and commands of Claude Code are read where they are, from plugins that are on', async (t) => {
+  const home = await tmp(t);
+  const put = async (name, text) => { await fs.mkdir(path.dirname(path.join(home, name)), { recursive: true }); await fs.writeFile(path.join(home, name), text); };
+  await put('skills/mine/SKILL.md', '---\nname: mine\ndescription: My own way\n---\nDo it.');
+  await put('commands/git/tidy.md', 'Tidy the branches.');
+  for (const id of ['good', 'off']) await put(`cache/${id}/skills/report/SKILL.md`, '---\ndescription: Writes the weekly sales report\n---\nRun ${CLAUDE_PLUGIN_ROOT}/x.sh');
+  await put('cache/good/more/extra/SKILL.md', '---\ndescription: Extra\n---\nMore.');
+  await put('cache/good/.claude-plugin/plugin.json', '{"skills":["./more/"]}');
+  await put('plugins/installed_plugins.json', JSON.stringify({ plugins: Object.fromEntries(['good', 'off'].map((id) => [`${id}@shop`, [{ scope: 'user', installPath: path.join(home, 'cache', id) }]])) }));
+  await put('settings.json', '{"enabledPlugins":{"good@shop":true,"off@shop":false}}');
+  const skills = new Skills(path.join(home, 'own'), [], () => {});
+  await skills.refresh(home);
+  assert.deepEqual(skills.claude.map((s) => s.name).sort(), ['git:tidy', 'good:extra', 'good:report', 'mine']);
+  assert.equal(skills.fitting('make the sales report for this week')[0].name, 'good:report');
+  assert.match(await skills.readClaude('report'), /cache.good\/x\.sh[\s\S]*Bash is run_command/);
+  await assert.rejects(skills.readClaude('report', '../../../settings.json'), /outside/);
+});
+
+test('programs that keep running show their port and can be stopped', async (t) => {
+  const folder = await tmp(t);
+  await fs.writeFile(path.join(folder, 'server.mjs'), "import http from 'node:http'; const s = http.createServer((q, r) => r.end('hi')).listen(0, '127.0.0.1', () => console.log('ready'));");
+  const said = await startProgram(`"${process.execPath}" server.mjs`, { cwd: folder, who: 'Mei' });
+  t.after(endAll);
+  const [p] = await programs();
+  assert.equal(p.who, 'Mei');
+  assert.equal(p.ports.length, 1, said);
+  assert.match(said, new RegExp(`localhost:${p.ports[0]}`));
+  assert.equal(await (await fetch(`http://127.0.0.1:${p.ports[0]}`)).text(), 'hi');
+  assert.match(await readProgram(p.id), /ready/);
+  stopProgram(p.id);
+  for (let i = 0; i < 100 && programCount(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(programCount(), 0);
+});
+
+test('files from a chat are kept apart and can be opened', async (t) => {
+  const files = new Workspace(await tmp(t));
+  assert.equal(await files.keep('Attachments', '..\\..\\note.txt', Buffer.from('one')), 'Attachments/note.txt');
+  assert.equal(await files.keep('Attachments', 'note.txt', Buffer.from('two')), 'Attachments/note 2.txt');
+  assert.equal(await files.read('Attachments/note 2.txt'), 'two');
+});
+
+test('open ports are read the same way on every system', () => {
+  assert.deepEqual(portsIn.lsof('p12\ng10\nn127.0.0.1:3000\nn[::1]:3001\n'), [[3000, 10], [3001, 10]]);
+  assert.deepEqual(portsIn.ss('LISTEN 0 511 127.0.0.1:8080 0.0.0.0:* users:(("node",pid=77,fd=18))\n'), [[8080, 77]]);
+  assert.deepEqual(portsIn.powershell('5173 30\r\n445 4\r\np 30 20\r\np 20 10\r\np 4 0\r\n', [10]), [[5173, 10], [445, null]]);
 });

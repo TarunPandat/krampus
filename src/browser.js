@@ -123,6 +123,7 @@ export class Browser {
     }
   }
   /** The boss looks at it, or signs in somewhere for them. */
+  pages() { return [...this.windows.keys()].map((who) => ({ who, host: this.at(who)?.host ?? '' })).filter((p) => p.host); }
   show(who) { const win = this.window(who); if (!win.webContents.getURL()) win.loadURL('https://duckduckgo.com/').catch(() => {}); win.show(); }
   closeAll() { this.closing = true; for (const { win, timer } of this.windows.values()) { clearTimeout(timer); win.destroy(); } this.windows.clear(); this.closing = false; }
 }

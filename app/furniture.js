@@ -136,7 +136,7 @@ export const build = {
     const you = new Human({ name: 'You', color: '#8f2f33', role: 'Boss', ...boss });
     you.root.position.set(0, 0.03, -1.06);
     loose(you.root);
-    live(({ t, dt }) => you.animate(t, dt, { mood: 'sit' }));
+    live(({ t, dt, served }) => { const food = served?.get('boss') ?? null; you.animate(t, dt, { mood: food ? 'eat' : 'sit', food, place: 'boss' }); });
   },
   shelf(g) {
     mesh(rounded(1.6, 1.8, 0.03, 0.01), wood.walnut(), 0, 0.9, -0.18, g);
