@@ -131,7 +131,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const dt = Math.min(1, Math.max(0, (now - last) / 1000));
   last = now;
   for (let left = dt; left > 0; left -= 0.05) sim.tick(Math.min(left, 0.05));
-  world.update(sim, now / 1000, calm ? 1 : dt);
+  world.update(sim, now / 1000, calm ? 1 : dt, Object.keys(drafts).length > 0);
 })(last);
 
 // ---------- people ----------

@@ -37,6 +37,9 @@ export class World {
       stage.append(note);
     }
     this.renderer = r;
+    const gl = r.blind ? null : r.getContext();
+    const chip = gl?.getExtension('WEBGL_debug_renderer_info');
+    this.soft = Boolean(chip) && /swiftshader|llvmpipe|basic render/i.test(gl.getParameter(chip.UNMASKED_RENDERER_WEBGL)); // drawn by the processor
     r.setPixelRatio(Math.min(devicePixelRatio, 2));
     r.shadowMap.enabled = true;
     r.toneMapping = THREE.NeutralToneMapping;
@@ -51,7 +54,7 @@ export class World {
     if (!r.blind) scene.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(), 0.04).texture;
     this.fill = new THREE.HemisphereLight('#ffffff', '#cdbfa8', 1);
     this.sun = new THREE.DirectionalLight('#ffffff', 3);
-    this.sun.castShadow = true;
+    this.sun.castShadow = !this.soft;
     this.sun.shadow.mapSize.set(4096, 4096);
     this.sun.shadow.bias = -0.0003;
     this.sun.shadow.normalBias = 0.025;
@@ -458,7 +461,19 @@ export class World {
     this.frames = 0;
   }
 
-  update(sim, t, dt) {
+  /** Without a graphics card one picture can take seconds, and the whole page waits for it. So then draw rarely, and never while someone answers you. */
+  mayDraw(talking) {
+    if (!this.soft) return true;
+    const now = performance.now();
+    this.cost = Math.max(this.cost ?? 0, Math.min(2000, now - (this.seen ?? now))); // the longest wait since the last picture
+    this.seen = now;
+    if (talking || now - (this.drawn ?? -1e9) < 5 * this.cost) return false;
+    this.drawn = now;
+    this.cost = 0;
+    return true;
+  }
+
+  update(sim, t, dt, talking) {
     this.keepUp(dt);
     if (this.home || this.follow) this.settle(1 - Math.exp(-4 * dt), dt);
     this.controls.update();
@@ -495,7 +510,7 @@ export class World {
       r.robot.animate(t, dt, { mood, walked: bot.walked, talking: !!bot.say && !walking, prop: propOf(bot, walking), lookAt });
     }
     for (const fn of this.moving) fn({ busy, working, bots, t, dt });
-    this.renderer.render(this.scene, this.camera);
+    if (this.mayDraw(talking)) this.renderer.render(this.scene, this.camera);
     this.label();
   }
 
