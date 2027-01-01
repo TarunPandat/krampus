@@ -19,7 +19,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm test
+      # Logs are only for people signed in to GitHub, so what failed is shown on the page of the run too.
+      - shell: bash
+        run: |
+          npm test | tee tests.txt || { echo "::error::$(sed -n '/failing tests:/,$p' tests.txt | head -n 60 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"; exit 1; }
       # Opens the real app once on every system.
       - if: runner.os == 'Linux'
         run: |

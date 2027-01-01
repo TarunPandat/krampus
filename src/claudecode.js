@@ -136,6 +136,7 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
   const rules = path.join(link.folder, `${randomUUID()}.txt`); // too long for a command line on Windows
   const desk = tools.length ? await offer(tools, use) : null;
   let child;
+  let gone;
   const stop = () => end(child);
   try {
     await writeFile(rules, `${system}\n\n${NO_SCRATCHPAD}`, { mode: 0o600 });
@@ -163,7 +164,7 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
     signal?.addEventListener('abort', stop, { once: true });
     let complaint = '';
     child.stderr.setEncoding('utf8').on('data', (d) => { complaint = (complaint + d).slice(-1000); });
-    const gone = new Promise((done) => { child.on('close', done).on('error', (err) => { complaint = err.message; done(); }); });
+    gone = new Promise((done) => { child.on('close', done).on('error', (err) => { complaint = err.message; done(); }); });
     child.stdin.on('error', () => {}); // it ended early, which shows below
     child.stdin.end(`${JSON.stringify(prompt(messages))}\n`);
 
@@ -214,6 +215,7 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
   } finally {
     signal?.removeEventListener('abort', stop);
     if (child?.pid) end(child);
+    await gone; // it works in this folder, which Windows keeps busy until then
     desk?.close();
     await rm(rules, { force: true });
   }
