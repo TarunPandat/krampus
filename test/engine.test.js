@@ -8,6 +8,8 @@ import { run, checkBaseURL, explain, listModels } from '../src/ai.js';
 import { chat, plan, settle, work } from '../src/brain.js';
 import { Workspace } from '../src/workspace.js';
 import { hands } from '../src/hands.js';
+import { askService, claudeServices, steady } from '../src/claudecode.js';
+import { onlyReads, throughClaude } from '../src/mcp.js';
 import { Gate, KINDS } from '../src/rules.js';
 
 const sse = (res, events, named) => {
@@ -218,4 +220,41 @@ test('Claude Code: runs the owner’s own program, lends it the tools behind a p
   setTimeout(() => stopping.abort(), 300);
   assert.ok((await why('wait', { signal: stopping.signal })).stopped);
   assert.deepEqual(await fs.readdir(folder), []);
+});
+
+test('Claude Code: what its owner connected there is used through it, one service at a time, and only as the boss allows', async (t) => {
+  const folder = path.join(await tmp(t), 'claude code');
+  const mine = { id: 'claudecode', name: 'Claude Code', model: 'sonnet', folder, start: [process.execPath, path.join(import.meta.dirname, 'claudecode.js')] };
+  const all = await claudeServices(mine);
+  assert.deepEqual(all.map((s) => [s.title, s.state, s.account]), [['Microsoft 365', 'on', true], ['Slack', 'signin', true], ['browser', 'on', false], ['notes', 'error', false]]);
+  assert.equal(all[3].at, 'node /my notes/server.js --all');
+
+  const gone = all.map((s) => ({ ...s, state: 'signin' }));
+  const once = steady(gone, all);
+  assert.deepEqual(once.map((s) => s.state), ['on', 'signin', 'on', 'signin'], 'looking signed out once is not enough');
+  assert.ok(steady(gone, once).every((s) => s.state === 'signin'));
+
+  const asked = [];
+  const gate = new Gate(async (request) => { asked.push(request); return { ok: false, words: 'not now' }; }, async () => ({ critical: true, why: 'It sends something.' }));
+  const ready = all.filter((s) => s.state === 'on');
+  let rule = 'auto';
+  const tool = throughClaude(ready, gate, () => rule, (service, request, may) => askService(mine, { service, others: all.filter((s) => s !== service).map((s) => s.name), request }, may));
+  assert.deepEqual(tool.schema.properties.service.enum, ['Microsoft 365', 'browser']);
+  const got = JSON.parse(await tool.run({ service: 'Microsoft 365', request: 'mail from Jeff' }));
+  assert.equal(got.strict, false);
+  assert.equal(got.prompt, 'mcp__krampus__may');
+  assert.deepEqual(got.settings.deniedMcpServers, [{ serverName: 'claude.ai Slack' }, { serverName: 'plugin:tools:browser' }, { serverName: 'notes' }]);
+  assert.deepEqual(got.settings.permissions, { ask: ['mcp__claude_ai_Microsoft_365'] });
+  assert.ok(got.settings.disableAllHooks);
+  assert.deepEqual(got.read, { behavior: 'allow', updatedInput: { q: 'jeff' } }, 'looking something up needs no yes');
+  assert.match(got.send.message, /boss said no.*not now/);
+  assert.match(got.other.message, /not part of this service/);
+  assert.deepEqual(asked.map((r) => r.what), ['Use Microsoft 365: send mail']);
+  rule = 'never';
+  assert.match(JSON.parse(await tool.run({ service: 'Microsoft 365', request: 'mail from Jeff' })).read.message, /switched this off/);
+  await assert.rejects(tool.run({ service: 'Microsoft 365', request: 'signed out there' }), /sign in again/);
+  await assert.rejects(tool.run({ service: 'Slack', request: 'x' }), /There is no Slack/);
+
+  for (const name of ['outlook_email_search', 'getJiraIssue', 'query-docs', 'teams_list_chats', 'read_resource']) assert.ok(onlyReads(name), name);
+  for (const name of ['send_mail', 'createJiraIssue', 'get_and_delete', 'search_and_replace', 'whatever']) assert.ok(!onlyReads(name), name);
 });

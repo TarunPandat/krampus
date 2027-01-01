@@ -3,7 +3,7 @@ import { EFFORTS, desk, h, mainAI, modelName, short, store, toast } from './ui.j
 import { openSettings } from './settings.js';
 
 const DOING = { work: 'Working', chat: 'Talking to you', plan: 'Planning', advise: 'Giving advice', assign: 'Handing out work', settle: 'Deciding', staff: 'Checking the team' };
-const STATE = { on: 'On', off: 'Off', paused: 'Paused', starting: 'Starting', opening: 'Connecting' };
+const STATE = { on: 'On', off: 'Off', paused: 'Paused', starting: 'Starting', opening: 'Connecting', claude: 'Through your Claude' };
 const reading = new Set(); // programs whose output you opened
 
 export function lasting(since) {

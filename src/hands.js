@@ -195,13 +195,14 @@ export function hands({ me, files, gate, rules, signal, browser, screen, connect
 }
 
 /** What to tell agents about all this. A scope is only named when not everyone has the thing. */
-export function equipment({ files, words, skills, services, canBrowse, canSee, more = 0 }) {
+export function equipment({ files, words, skills, services, claudes = [], canBrowse, canSee, more = 0 }) {
   const only = (s) => (!s.scope || s.scope === 'all' ? '' : ` (only ${s.scope.replace(/^\w+:/, '')})`);
   const places = files.places().filter((p) => !p.skill);
   const lines = [
     `A shared office folder, ${files.root}. Plain file names are in there.`,
     ...places.map((p) => `The boss's folder ${p.path}, ${p.write ? 'to read and change' : 'to read only'}.`),
     services.length && `Connected services: ${services.map((s) => s.name + only(s)).join(', ')}.`,
+    claudes.length && `What the boss connected to their Claude, signed in already, through use_service: ${claudes.map((s) => s.title).join(', ')}.`,
     canBrowse && 'A web browser of your own.',
     canSee && 'Pictures of the boss’s screen, when they agree.',
     skills.length && `Skills, which are instructions for a kind of work. Read the one that fits with read_skill before you start:\n${skills.map((s) => `  - ${s.name}${only(s)}: ${s.description}`).join('\n')}`,

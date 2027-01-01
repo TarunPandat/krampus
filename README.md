@@ -78,7 +78,7 @@ Open Settings, then AI. Claude is the main AI by default. Pick a second service 
 | Ollama, on your own computer | Not needed | Not needed |
 | Anything that speaks the OpenAI chat format | | Yes |
 
-**To use your Claude plan**, install [Claude Code](https://claude.com/claude-code), sign in there, and press Connect under Claude Code in the settings. Krampus then runs the Claude Code on your computer for every answer. It does not change Claude Code, never sees your sign-in, and leaves your own hooks, skills and CLAUDE.md files out of the office. Your team and your own Claude Code share the limits of your plan, and a busy office can use them up; Settings, Usage shows what is left. If the plan belongs to your company, ask its admin first. Krampus is an independent project, not made or endorsed by Anthropic.
+**To use your Claude plan**, install [Claude Code](https://claude.com/claude-code), sign in there, and press Connect under Claude Code in the settings. Krampus then runs the Claude Code on your computer for every answer. It does not change Claude Code, never sees your sign-in, and leaves your own hooks and CLAUDE.md files out of the office. Your team and your own Claude Code share the limits of your plan, and a busy office can use them up; Settings, Usage shows what is left. If the plan belongs to your company, ask its admin first. Krampus is an independent project, not made or endorsed by Anthropic.
 
 **To use the Claude Console**, press Sign in with Claude Console, which bills for use. Max, Ultra and Team plans include monthly Console credits, which you can claim on claude.ai under Settings, Billing. The button opens your browser at the Claude Console. The first time, it also fetches Anthropic's small open-source sign-in program and checks that it is the published one. You can also set things up in a terminal before starting the app:
 
@@ -94,7 +94,9 @@ Every service except Ollama bills you for what your agents use, or counts it tow
 
 ## Connect services
 
-Open Settings, then Connections. You sign in on the service's own page, and Krampus keeps the sign-in encrypted.
+**If you use Claude Code, there is nothing to set up.** Connect it under Settings, AI. Your team can then use what you have connected there: the [connectors](https://claude.ai/customize/connectors) of your Claude account, such as Outlook, Teams, Gmail, Google Calendar or Slack, and your MCP servers. Just ask: "What did I miss in Teams today?" Claude Code does this under your own sign-in, one service at a time, and it counts towards your Claude plan. Your team looks things up freely and asks you before it sends, changes or deletes something critical. Under Settings, Connections, you choose a rule for each service, or switch them all off.
+
+Without Claude Code, or for other services, open Settings, then Connections. You sign in on the service's own page, and Krampus keeps the sign-in encrypted.
 
 | Service | What it needs |
 |---|---|
@@ -132,6 +134,7 @@ Press the microphone or the waves and speak. Speech is turned into text on your 
 - The office, chats, library and usage are saved in the app's own data folder on your computer.
 - Keys and sign-ins are encrypted with your system's key store.
 - What your agents need for a request, including parts of library documents, goes to the AI service you chose and nowhere else. There is no Krampus server and no tracking.
+- With Claude Code connected, your team can read what your connectors there give access to, such as mail and messages. What they read goes to Claude, and to the AI you chose. Settings, Connections switches this off, for one service or for all.
 - When an agent looks for a new skill, the few words it searches for go to skills.sh, the public collection. Set looking at websites to "Not allowed" under Settings, Tools and it stays at the skills you have.
 - Speech is turned into text on your computer, and files you attach stay in the office folder. What is in them goes to the AI you chose when somebody reads them.
 - With their file tools, agents reach only the `Krampus` folder in your home folder and the folders you share under Settings, Tools. Files that usually hold passwords or keys stay closed. Earlier versions of your files are kept when an agent changes them.

@@ -7,7 +7,14 @@ const after = (name) => args[args.indexOf(name) + 1];
 const print = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 
 if (args[0] === 'auth') print({ loggedIn: !process.env.SIGNED_OUT });
-else if (args[0] === '-p') { // node --test also starts this file by itself
+else if (args[0] === 'mcp') {
+  console.log(`Checking MCP server health…
+
+claude.ai Microsoft 365: https://microsoft365.mcp.claude.com/mcp - ✔ Connected
+claude.ai Slack: https://mcp.slack.com/mcp - ! Needs authentication
+plugin:tools:browser: npx -y browser-mcp@latest - - Not checked (folder not trusted; run \`claude\` here)
+notes: node /my notes/server.js --all - ✘ Failed to connect — HTTP 410: gone`);
+}else if (args[0] === '-p') { // node --test also starts this file by itself
   const [, { text: said }] = JSON.parse(await text(process.stdin)).message.content;
   const desk = args.includes('--mcp-config') && JSON.parse(after('--mcp-config')).mcpServers.krampus;
   const ask = async (method, params, password = process.env.KRAMPUS_PASSWORD) => {
@@ -21,7 +28,14 @@ else if (args[0] === '-p') { // node --test also starts this file by itself
     event({ type: 'message_delta', delta: {}, usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 5 } });
   };
   const finish = (o) => print({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', result: '', ...o });
-  print({ type: 'system', subtype: 'init', apiKeySource: 'none', mcp_servers: desk && said !== 'no tools' ? [{ name: 'krampus', status: 'connected' }] : [] });
+  const office = desk && said !== 'no tools' ? [{ name: 'krampus', status: 'connected' }] : [];
+  const service = args.includes('--permission-prompt-tool') && { name: 'claude.ai Microsoft 365', status: said === 'signed out there' ? 'needs-auth' : 'connected' };
+  print({ type: 'system', subtype: 'init', apiKeySource: 'none', mcp_servers: service ? [...office, service] : office });
+  if (service) {
+    const may = async (tool) => JSON.parse((await ask('tools/call', { name: 'may', arguments: { tool_name: tool, input: { q: 'jeff' }, tool_use_id: '1' } })).content[0].text);
+    finish({ result: JSON.stringify({ strict: args.includes('--strict-mcp-config'), settings: JSON.parse(after('--settings')), prompt: after('--permission-prompt-tool'),
+      read: await may('mcp__claude_ai_Microsoft_365__outlook_email_search'), send: await may('mcp__claude_ai_Microsoft_365__send_mail'), other: await may('mcp__claude_ai_Slack__search') }) });
+  } else
   if (said === 'limit') {
     print({ type: 'assistant', error: 'rate_limit', message: {} });
     finish({ is_error: true, result: 'You’ve hit your session limit, resets 3pm' });

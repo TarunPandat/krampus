@@ -17,13 +17,15 @@ const google = (id, name, does, scopes) => ({
   scope: scopes.map((s) => `https://www.googleapis.com/auth/${s}`).join(' '), help: 'https://developers.google.com/workspace/guides/configure-mcp-servers',
   how: 'Google asks you to make your own sign-in once, free, in Google Cloud: a Web application client with the address below as redirect URI. Its ID and secret then work for every Google service here.',
 });
+// Asking for everything the program can do needs an administrator. These a person may allow for themselves, unless their company says otherwise.
+const MICROSOFT = ['User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'Chat.ReadWrite', 'ChatMessage.Send', 'Team.ReadBasic.All', 'Channel.ReadBasic.All', 'ChannelMessage.Send'];
 export const PRESETS = [
   google('gmail', 'Gmail', 'Read, search and draft mail', ['gmail.readonly', 'gmail.compose', 'gmail.modify']),
   google('calendar', 'Google Calendar', 'See and plan meetings', ['calendar.calendarlist.readonly', 'calendar.events.freebusy', 'calendar.events.readonly', 'calendar.events']),
   google('chat', 'Google Chat', 'Read and send messages', ['chat.spaces.readonly', 'chat.memberships.readonly', 'chat.messages.readonly', 'chat.messages.create', 'chat.users.readstate']),
   google('drive', 'Google Drive', 'Find and read files', ['drive.readonly', 'drive.file']),
   {
-    id: 'microsoft', name: 'Microsoft 365', does: 'Outlook mail and calendar, Teams chats and meetings', command: 'npx', args: ['-y', '@softeria/ms-365-mcp-server@0.209.1', '--org-mode'],
+    id: 'microsoft', name: 'Microsoft 365', does: 'Outlook mail and calendar, Teams chats', command: 'npx', args: ['-y', '@softeria/ms-365-mcp-server@0.209.1', '--org-mode', '--allowed-scopes', MICROSOFT.join(' ')],
     help: 'https://github.com/softeria/ms-365-mcp-server', how: 'Runs a free, open-source program by Softeria on this computer. It needs Node.js. After connecting, press Sign in and enter the code Microsoft asks for. Your company may have to approve it.',
   },
   {
@@ -229,6 +231,35 @@ export class Connections {
     }).filter(Boolean));
     return all.length > FEW ? lookUp(all) : all;
   }
+}
+
+const READS = new Set('get list search find read fetch query view show lookup look resolve describe count check'.split(' '));
+const WRITES = new Set('create add send post put patch update edit set write delete remove move copy reply forward draft upload invite cancel accept decline respond run execute merge close reopen archive share label mark save publish schedule apply replace insert transition assign pay buy start stop'.split(' '));
+/** Claude Code tells only the names of the tools, so those have to do. When in doubt it is not reading, and gets a second look. */
+export function onlyReads(name) {
+  const parts = name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[\W_]+/);
+  return parts.some((w) => READS.has(w)) && !parts.some((w) => WRITES.has(w));
+}
+/**
+ * One tool for everything the boss connected to their Claude Code.
+ * ruleOf(service) is the boss's choice. ask(service, request, may) has Claude Code do it.
+ */
+export function throughClaude(list, gate, ruleOf, ask) {
+  const names = list.map((s) => s.title);
+  return {
+    name: 'use_service',
+    description: `Use something the boss connected to their Claude: ${names.join(', ')}. Say in plain words what to look up or do there. It knows only what you write, so give every detail: who, what, which dates, and what you want back. Works also when another connection to the same service here is signed out.`,
+    schema: { type: 'object', properties: { service: { type: 'string', enum: names }, request: { type: 'string', description: 'What to do there, such as "List my unread mail since Monday: sender, time, subject and what each one wants"' } }, required: ['service', 'request'], additionalProperties: false },
+    step: (i) => `Using ${i.service}`,
+    async run({ service: title, request }) {
+      const s = list.find((x) => x.title === title);
+      if (!s) throw new Error(`There is no ${title}. There is: ${names.join(', ')}.`);
+      return ask(s, request, (tool, input) => {
+        const what = tool.replace(/[_-]+/g, ' ');
+        return gate.pass(() => ruleOf(s), { key: `claude:${s.name}/${tool}`, all: `“${what}” in ${title}`, what: `Use ${title}: ${what}`, detail: Object.keys(input ?? {}).length ? JSON.stringify(input, null, 2) : '', critical: critical.tool({ name: tool, reads: onlyReads(tool) }) }, () => {});
+      });
+    },
+  };
 }
 
 /** Two tools that stand in for hundreds: find one, then use it. */

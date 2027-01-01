@@ -53,6 +53,27 @@ const STATE = { on: ['Connected', 'done'], busy: ['Connecting…', 'working'], s
 let adding = ''; // the form that is open: a preset's id, 'web' or 'program'
 const told = {}; // what a service said about signing in
 
+/** One switch for everything that comes from Claude Code. */
+const claudeSwitch = (go) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: store.settings.fromClaude !== false, onchange: async (e) => { const out = await desk.configure({ fromClaude: e.target.checked }); if (out.error) return toast(out.error); setSettings(out); go(); } }), 'Use what Claude Code has: its skills, commands, connectors and MCP servers');
+
+/** What your Claude Code is connected to. You are signed in there, so your team can use it right away. */
+function claudesServices(go) {
+  const { claudes } = store.settings.outside;
+  const linked = store.settings.providers.some((p) => p.id === 'claudecode' && p.connected);
+  if (!linked) return h('p', { class: 'hint' }, 'Connect Claude Code under Settings, AI. Then your team can use the connectors and MCP servers you have there, such as Outlook, Teams, Gmail or Slack, without signing in again.');
+  const [on, rest] = [claudes.filter((s) => s.state === 'on'), claudes.filter((s) => s.state !== 'on')];
+  const again = h('button', { type: 'button', class: 'btn', onclick: async (e) => { const out = await during(e.target, 'Looking, this takes a while…', () => desk.claudeServices()); if (out) { setSettings(out); go(); } } }, 'Look again');
+  const where = (s) => (s.account ? 'From your Claude account' : `From Claude Code: ${s.at.slice(0, 80)}`);
+  return [
+    h('div', { class: 'row head' }, h('p', { class: 'hint' }, on.length ? `${on.length} ready. Your team uses them with your sign-in there. Claude Code does the work, so it counts towards your Claude plan.` : 'Nothing found yet.'), again),
+    on.length ? h('div', {}, on.map((s) => h('div', { class: 'rule' }, h('div', {}, h('b', {}, s.title), h('small', {}, where(s))),
+      options(RULE, { value: s.rule, 'aria-label': `Rule for ${s.title}`, onchange: (e) => choose(e.target.value, `use ${s.title}`, async () => { const out = await desk.changeClaudeService({ name: s.name, rule: e.target.value }); if (out.error) toast(out.error); else setSettings(out); }, go) })))) : null,
+    rest.length ? h('details', { class: 'link' }, h('summary', {}, `${rest.length} more that are not signed in or do not answer`), h('div', { class: 'in' },
+      h('p', { class: 'hint' }, 'Sign in at ', h('a', { href: 'https://claude.ai/customize/connectors', target: '_blank', rel: 'noreferrer' }, 'claude.ai'), ' or in Claude Code with /mcp. Then press Look again.'),
+      h('p', {}, rest.map((s) => s.title).join(', ')))) : null,
+  ];
+}
+
 export function connectionsTab(goTo, openId) {
   const go = (id) => goTo('connections', id);
   const { services, presets, back } = store.settings.outside;
@@ -106,6 +127,7 @@ export function connectionsTab(goTo, openId) {
     };
     return h('form', { class: 'adding', onsubmit: submit },
       h('h3', {}, p ? `Connect ${p.name}` : program ? 'Connect a program on this computer' : 'Connect a service by its address'),
+      p && store.settings.outside.claudes.some((s) => s.state === 'on' && s.title === p.name) ? h('p', { class: 'warn' }, `Your team can use ${p.name} already, through your Claude. You do not need this.`) : null,
       p?.how ? h('p', {}, p.how) : null,
       p?.help ? h('a', { href: p.help, target: '_blank', rel: 'noreferrer' }, 'How to set it up') : null,
       p?.at ? h('p', { class: 'hint path' }, `Runs: ${p.at}`) : null,
@@ -126,6 +148,10 @@ export function connectionsTab(goTo, openId) {
   const pick = (id, name, does) => h('button', { type: 'button', class: 'preset', onclick: () => { adding = id; go(); } }, h('b', {}, name), h('small', {}, does));
   if (adding) return [form()];
   return [
+    h('h3', {}, 'From Claude Code'),
+    claudeSwitch(go),
+    ...[store.settings.fromClaude === false ? [] : claudesServices(go)].flat(),
+    h('h3', {}, 'Krampus’s own connections'),
     h('p', { class: 'hint' }, 'Give your team mail, chat, calendars and other services through MCP. You sign in on the service’s own page. Sign-ins are kept encrypted on this computer.'),
     services.length ? h('div', {}, services.map(service)) : null,
     h('h3', {}, services.length ? 'Connect another' : 'Connect a service'),
@@ -189,7 +215,7 @@ export function skillsTab(goTo) {
       h('button', { type: 'button', class: 'btn', onclick: () => write(go) }, 'Write one yourself')),
     h('p', { class: 'hint' }, 'You can also say “install this skill” with the link in any chat. Your team writes skills of its own when it learns how to do something new.'),
     h('h3', {}, 'From Claude Code'),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: store.settings.fromClaude !== false, onchange: async (e) => { const out = await desk.configure({ fromClaude: e.target.checked }); if (out.error) return toast(out.error); setSettings(out); go(); } }), 'Use the skills and commands that are installed in Claude Code'),
+    claudeSwitch(go),
     store.settings.fromClaude === false ? null : claudes(go),
   ].filter(Boolean);
 }

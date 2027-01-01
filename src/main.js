@@ -7,10 +7,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EFFORTS, PROVIDERS, checkBaseURL, explain, listModels, Stopped } from './ai.js';
 import * as brain from './brain.js';
 import { Browser } from './browser.js';
+import { askService, claudeServices, steady } from './claudecode.js';
 import * as demo from './demo.js';
 import { equipment, hands } from './hands.js';
 import { Library } from './library.js';
-import { BACK, Connections, PRESETS, concerns, words } from './mcp.js';
+import { BACK, Connections, PRESETS, concerns, throughClaude, words } from './mcp.js';
 import { Gate, KINDS, RULES } from './rules.js';
 import * as screen from './screen.js';
 import { endAll, programCount, programs, shellPath, stopProgram, watch } from './shell.js';
@@ -128,7 +129,7 @@ function linksFor(who = 'auto') {
 
 /** What agents may use outside the office, for the settings page. */
 const outside = () => ({
-  rules: rules(), words: config.words, folders: config.folders, back: BACK, services: services.describe(), skills: skills.index,
+  rules: rules(), words: config.words, folders: config.folders, back: BACK, services: services.describe(), claudes: claudesServices().map((s) => ({ ...s, rule: ruleOfClaudes(s) })), skills: skills.index,
   presets: PRESETS.map(({ id, name, does, client, token, help, how, family, command, args }) => ({ id, name, does, client, token, help, how, at: command && [command, ...args].join(' '), ready: !!family && !!clientOf(family) })),
   system: { screen: screen.allowed('screen'), control: screen.allowed('control') },
 });
@@ -138,6 +139,18 @@ const storeOf = (id) => ({
   get: () => JSON.parse(secretOf(`service:${id}`) ?? '{}'),
   set(change) { keep(`service:${id}`, JSON.stringify({ ...this.get(), ...change })); },
 });
+/** What the boss's own Claude Code is connected to, for as long as it is an AI here. The list is from last time, since asking takes a while. */
+const claudeLink = () => (config.fromClaude ? linkFor('claudecode') : null);
+const ruleOfClaudes = (s) => config.claudeRules[s.name] ?? 'auto';
+const claudesServices = () => (claudeLink() ? config.claudeServices : []);
+const usable = () => claudesServices().filter((s) => s.state === 'on' && ruleOfClaudes(s) !== 'never');
+async function lookAtClaude() {
+  const link = claudeLink();
+  if (!link) return;
+  config.claudeServices = steady(await claudeServices(link), config.claudeServices);
+  saveConfig();
+  tell();
+}
 const clientOf = (family) => config.services.filter((s) => s.family === family).map((s) => storeOf(s.id).get()).find((s) => s.clientId);
 const service = (id) => { const s = config.services.find((x) => x.id === id); if (!s) throw new Error('That connection is gone.'); return s; };
 /** Lets a sign-in use your real browser. Only one is waited for at a time. */
@@ -192,6 +205,7 @@ function connected(p, list, extra = {}) {
   if (!saved.model && p.id === 'openrouter') saved.model = best(/^anthropic\/claude-opus-[\d.]+$/);
   const placed = place(p.id);
   saveConfig();
+  if (p.id === 'claudecode') lookAtClaude().catch(() => {});
   return { ...connections(), ...placed };
 }
 
@@ -258,10 +272,14 @@ function outsideFor(kind, me, { call, signal, links, asked, said, job }) {
       return `Everyone in the team knows ${name} now.`;
     },
   };
+  const theirs = usable();
+  const ask = (s, request, may) => askService(claudeLink(), {
+    service: s, others: config.claudeServices.map((x) => x.name).filter((n) => n !== s.name), request, signal, onUsage: (u) => usage.add(u, me.name), onLimits: (from, limits) => { usage.limits[from] = limits; },
+  }, may);
   return {
-    tools: all ? [] : hands({ me, files, gate, rules, signal, browser, screen, connections: services, skills: known, readSkill, school }),
+    tools: all ? [] : [...hands({ me, files, gate, rules, signal, browser, screen, connections: services, skills: known, readSkill, school }), ...(theirs.length ? [throughClaude(theirs, gate, ruleOfClaudes, ask)] : [])],
     equipment: equipment({
-      files, words: config.words, skills: known, canBrowse: rules().browse !== 'never', canSee: rules().look !== 'never', more: claudes().filter((s) => !s.byHand).length,
+      claudes: theirs, files, words: config.words, skills: known, canBrowse: rules().browse !== 'never', canSee: rules().look !== 'never', more: claudes().filter((s) => !s.byHand).length,
       services: config.services.filter(mine).filter((s) => services.live.get(s.id)?.state === 'on').map((s) => ({ name: s.name, scope: s.scopeOf })),
     }),
   };
@@ -414,7 +432,7 @@ const handlers = {
       jobs: [...jobs].map(([id, { abort: _abort, waiting: _waiting, skills: used, over: _over, ...job }]) => ({ id, ...job, skills: [...used] })),
       programs: await programs(),
       pages: browser.pages(),
-      services: services.describe().filter((s) => s.on).map(({ name, state }) => ({ name, state })),
+      services: [...services.describe().filter((s) => s.on).map(({ name, state }) => ({ name, state })), ...usable().map((s) => ({ name: s.title, state: 'claude' }))],
     };
   },
   stopProgram({ id }) { stopProgram(id); },
@@ -505,6 +523,13 @@ const handlers = {
     saveConfig();
     return connections();
   },
+  async claudeServices() { await lookAtClaude(); return connections(); },
+  changeClaudeService({ name, rule }) {
+    if (!RULES.includes(rule)) throw new Error('There is no such rule.');
+    config.claudeRules[String(name)] = rule;
+    saveConfig();
+    return connections();
+  },
   /** Some programs sign in with a code you type on a web page. They have a tool for it. */
   async loginService({ id }) { service(id); const said = await services.use(id, 'login', {}); return { said: said.text ?? said }; },
 
@@ -578,7 +603,8 @@ function openWindow() {
 app.whenReady().then(async () => {
   if (!app.isPackaged) app.dock?.setIcon(ICON); // or npm start shows the Electron icon
   mkdirSync(app.getPath('userData'), { recursive: true });
-  config = { links: {}, main: 'claude', backup: '', effort: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, fromClaude: true, staffing: true, rules: {}, words: '', folders: [], services: [], ...readJSON('config.json', {}) };
+  config = { links: {}, main: 'claude', backup: '', effort: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, fromClaude: true, staffing: true, rules: {}, words: '', folders: [], services: [], claudeServices: [], claudeRules: {}, ...readJSON('config.json', {}) };
+  for (const s of config.services) Object.assign(s, s.command && { args: PRESETS.find((p) => p.id === s.preset)?.args ?? s.args }); // as this version starts it
   useOwnClaude();
   skills = new Skills(path.join(realpathSync(app.getPath('userData')), 'skills'), readJSON('skills.json', []), (index) => writeJSON('skills.json', index));
   const own = realpathSync(app.getPath('userData')); // rules and sign-ins live here, so agents never get in, except to read skills
@@ -605,6 +631,7 @@ app.whenReady().then(async () => {
   if (CHECKING) return (await import('./check.js')).check({ page: main.webContents, files, browser });
   shellPath(); // asked early, so the first command does not wait for it
   for (const s of config.services) if (s.on) services.open(s.id);
+  lookAtClaude().catch(() => {}); // the list from last time does until then
   app.on('activate', () => main ?? openWindow());
 });
 app.on('second-instance', () => {
