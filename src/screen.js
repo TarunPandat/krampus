@@ -11,7 +11,8 @@ export function allowed(what) {
   return what === 'screen' ? systemPreferences.getMediaAccessStatus('screen') === 'granted' : systemPreferences.isTrustedAccessibilityClient(false);
 }
 export const openPane = (what) => mac && PANES[what] && shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${PANES[what]}`);
-const need = (what) => {
+/** Says so when the system does not allow it yet. */
+export const need = (what) => {
   if (!allowed(what)) throw new Error(`macOS does not let Krampus ${what === 'screen' ? 'see the screen' : 'use the mouse and keyboard'} yet. The boss can allow it under Settings, Tools.`);
 };
 
@@ -45,6 +46,14 @@ const powershell = (script, env) => exec('powershell.exe', ['-NoProfile', '-NonI
 export function openApp(name) {
   if (/^[-.]|[/\\]|\.(exe|bat|cmd|sh|ps1|command)$/i.test(name)) throw new Error('Give the name of an app, not a file or path.');
   return mac ? exec('/usr/bin/open', ['-a', name]) : win ? powershell('Start-Process $env:KRAMPUS_APP', { KRAMPUS_APP: name }) : exec('gtk-launch', [name]);
+}
+
+/** Opens a page or file for the boss in the app they normally use, or points to it in its folder. */
+export async function show(target, { inFolder = false } = {}) {
+  if (/^https?:/.test(target)) return shell.openExternal(target);
+  if (inFolder) return shell.showItemInFolder(target);
+  const wrong = await shell.openPath(target);
+  if (wrong) throw new Error(wrong);
 }
 
 export function click(x, y, twice) {

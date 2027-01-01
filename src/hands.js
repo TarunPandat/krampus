@@ -1,4 +1,5 @@
 // Everything an agent can do outside the office: files, commands, a browser, the screen, connected services, skills.
+import { stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { critical } from './rules.js';
 import { runCommand } from './shell.js';
@@ -11,6 +12,8 @@ export const object = (properties, optional = []) => ({ type: 'object', properti
 const signed = (sign, text) => text.replace(/\n$/, '').split('\n').map((l) => `${sign} ${l}`).join('\n');
 const cut = (text, max = 6000) => (text.length > max ? `${text.slice(0, max)}\n(${text.length - max} more characters)` : text);
 const free = () => 'allow';
+/** Files that only show something. Anything else could be a program, so the boss sees where it is and opens it themselves. */
+const SHOWS = /\.(html?|pdf|txt|md|csv|json|png|jpe?g|gif|webp|svg|docx|xlsx|pptx|od[tsp]|mp[34]|m4a|wav|mov|webm)$/i;
 
 /**
  * rules() gives the boss's rules as they are now. gate asks the boss. Tools marked heavy belong to work at a desk, not to a chat.
@@ -122,8 +125,22 @@ export function hands({ me, files, gate, rules, signal, browser, screen, connect
   }
   if (screen && on('control')) {
     // Nobody can tell what a click on your screen does, so your mouse and keyboard are always yours to give. Once per task is enough.
-    const control = (what, detail, act, risky = true) => gate.pass(rule('control'), { key: 'control', all: 'your mouse and your keyboard', what, detail, critical: risky }, async () => { await act(); return 'Done. Use see_screen to check what happened.'; });
+    const control = async (what, detail, act, risky = true) => {
+      if (risky) screen.need('control'); // the boss should not say yes to something the system will refuse
+      return gate.pass(rule('control'), { key: 'control', all: 'your mouse and your keyboard', what, detail, critical: risky }, async () => { await act(); return 'Done. Use see_screen to check what happened.'; });
+    };
     tools.push({
+      name: 'show_boss', description: 'Open something on the boss’s own screen, in the app they normally use: a page or document made here, a picture, a folder or a website. Use it when they want to see or open something. It needs no mouse, keyboard or picture of the screen.',
+      schema: object({ what: str('A file or folder, such as launch/page.html, or an https address') }), step: (i) => `Opening ${i.what} for you`,
+      run: async ({ what }) => {
+        const web = /^https?:\/\//i.test(what) && new URL(what).href;
+        const { full, rel } = web ? { full: web, rel: web } : await files.resolve(what, { folder: true });
+        const kind = web || await stat(full).catch(() => { throw new Error(`There is no ${rel}. Look with list_files.`); });
+        const inFolder = !web && !(kind.isFile() && SHOWS.test(full));
+        await gate.pass(rule('control'), { key: `show:${full}`, all: `opening ${rel}`, what: `Open ${rel || 'the office folder'} on your screen`, critical: web ? critical.page(web) : false }, () => screen.show(full, { inFolder }));
+        return inFolder ? 'The boss now sees it in its folder, and can open it from there.' : 'It is open on the boss’s screen now, in the app they normally use.';
+      },
+    }, {
       name: 'open_app', description: 'Open an app on the boss’s computer, or bring it to the front.', schema: object({ name: str('Name of the app') }), step: (i) => `Opening ${i.name}`, run: (i) => control(`Open the app ${i.name}`, '', () => screen.openApp(i.name), false),
     }, {
       name: 'click_screen', description: 'Click somewhere on the screen. Look with see_screen first.', schema: object({ x: int('Pixels from the left of the last picture of the whole screen'), y: int('Pixels from the top'), twice: flag('Double-click') }, ['twice']),

@@ -16,13 +16,13 @@ process.env.SHELL = '/bin/sh'; // your own shell may take seconds to start
 const tmp = async (t) => { const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'krampus-'))); t.after(() => fs.rm(dir, { recursive: true, force: true })); return dir; };
 const me = { name: 'Nils', dept: 'Engineering' };
 /** A colleague with a shared project folder, and a boss who answers as told. */
-async function desk(t, { rules = {}, answers = [], write = true } = {}) {
+async function desk(t, { rules = {}, answers = [], write = true, screen } = {}) {
   const [own, project] = [await tmp(t), await tmp(t)];
   const asked = [];
   const now = { change: 'ask', run: 'ask', ...rules };
   const files = new Workspace(own, () => [{ path: project, write }], (p) => p.includes('closed'));
   const gate = new Gate(async (q) => { asked.push(q); return answers.shift() ?? { ok: false }; });
-  const tools = hands({ me, files, gate, rules: () => now });
+  const tools = hands({ me, files, gate, screen, rules: () => now });
   const use = async (name, input) => tools.find((x) => x.name === name).run(input);
   return { own, project, asked, now, use, tools, files };
 }
@@ -56,6 +56,20 @@ test('a yes for this task covers one folder or one command, and the boss can sti
   assert.equal(d.asked.length, 2, 'another command asks again');
   d.now.run = 'never';
   await assert.rejects(echo('one'), /switched this off/);
+});
+
+test('the boss sees what was made, programs are only pointed to, and no yes is asked for what the system refuses', async (t) => {
+  const shown = [];
+  const screen = { show: async (...x) => shown.push(x), need: () => { throw new Error('macOS does not let Krampus'); } };
+  const d = await desk(t, { rules: { control: 'auto', look: 'auto' }, screen });
+  for (const name of ['site/index.html', 'site/run.command', 'site/Evil.app/x']) await d.files.write(name, 'x');
+  const at = (name) => path.join(d.own, ...name.split('/'));
+  for (const what of ['site/index.html', 'site/run.command', 'site/Evil.app', 'https://example.com']) await d.use('show_boss', { what });
+  assert.deepEqual(shown, [[at('site/index.html'), { inFolder: false }], [at('site/run.command'), { inFolder: true }], [at('site/Evil.app'), { inFolder: true }], ['https://example.com/', { inFolder: false }]]);
+  await assert.rejects(d.use('show_boss', { what: 'site/gone.html' }), /There is no/);
+  await assert.rejects(d.use('show_boss', { what: path.join(os.homedir(), 'x.html') }), /outside the folders/);
+  await assert.rejects(d.use('press_keys', { keys: 'enter' }), /macOS does not let/);
+  assert.deepEqual([shown.length, d.asked.length], [4, 0]);
 });
 
 test('only a real yes counts, and hidden characters are shown', async () => {
