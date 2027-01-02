@@ -1,12 +1,14 @@
 // Talks to language models. Claude goes through the Anthropic SDK and OpenAI through its Responses API:
 // a ChatGPT plan allows nothing else, and newer models think and use tools together only there.
-// A Claude plan is used by running the owner's own Claude Code, see claudecode.js.
+// A Claude plan is used by running the owner's own Claude Code, see claudecode.js. Codex and the other coding agents work the same way.
 // Everyone else speaks the OpenAI chat-completions dialect.
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
+import { AGENTS, acpModels, runAcp } from './acp.js';
 import { checkClaudeCode, runClaudeCode } from './claudecode.js';
 import { codexModels, runCodex } from './codex.js';
 
+const OWN = (name) => `Krampus runs the ${name} that you installed on this computer and signed in to yourself, and never sees that sign-in.`;
 export const PROVIDERS = [
   {
     id: 'claude', name: 'Claude', env: 'ANTHROPIC_API_KEY', signIn: 'Sign in with Claude Console', keyUrl: 'https://platform.claude.com/settings/keys',
@@ -20,6 +22,26 @@ export const PROVIDERS = [
   {
     id: 'codex', name: 'Codex', program: true, keyless: true, models: [], usageUrl: 'https://chatgpt.com/codex/settings/usage',
     hint: 'Uses your ChatGPT plan, or the key Codex is set up with. Krampus runs the Codex that you installed on this computer and signed in to yourself, and never sees that sign-in.',
+  },
+  {
+    id: 'antigravity', name: 'Antigravity', program: true, keyless: true, models: [],
+    hint: `Google’s coding agent with the Gemini models, for a Google account with or without a paid plan. ${OWN('Antigravity CLI')}`,
+  },
+  {
+    id: 'geminicli', name: 'Gemini CLI', program: true, keyless: true, models: [],
+    hint: `Google keeps this one for companies with Gemini Code Assist, and for paid keys. With any other Google account, use Antigravity. ${OWN('Gemini CLI')}`,
+  },
+  {
+    id: 'qwencode', name: 'Qwen Code', program: true, keyless: true, models: [],
+    hint: `Uses the plan or key that Qwen Code is set up with. ${OWN('Qwen Code')}`,
+  },
+  {
+    id: 'grok', name: 'Grok Build', program: true, keyless: true, models: [],
+    hint: `The coding agent of xAI, which Cursor has become part of. ${OWN('Grok Build')}`,
+  },
+  {
+    id: 'cursor', name: 'Cursor', program: true, keyless: true, models: [],
+    hint: `For the older Cursor command line, cursor-agent. Cursor now points to Grok Build instead. ${OWN('Cursor')}`,
   },
   {
     id: 'chatgpt', name: 'ChatGPT', signIn: 'Continue with ChatGPT', signInOnly: true, baseURL: 'https://api.openai.com/v1', usageUrl: 'https://chatgpt.com/settings/usage',
@@ -62,6 +84,7 @@ async function client(link) {
 /** Lists models as { id, name }. Doubles as the check that a key works. */
 export async function listModels(link) {
   if (link.id === 'codex') return codexModels(link);
+  if (AGENTS[link.id]) return acpModels(link);
   if (link.id === 'claudecode') {
     await checkClaudeCode(link);
     return PROVIDERS.find((p) => p.id === link.id).models.map((id) => ({ id, name: `Claude ${id[0].toUpperCase()}${id.slice(1)}, newest` })); // it always runs the newest of each
@@ -176,9 +199,9 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // how hard a 
 // ponytail: found out again for each job, remember it per model if those extra requests ever matter.
 const LOWER = { max: 'xhigh', xhigh: 'high' };
 const tooHard = (err, effort) => effort && err?.status === 400 && /effort|thinking level|support (thinking|reasoning)/i.test(`${err.param} ${err.message}`);
-const parseJSON = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+export const parseJSON = (text) => JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
 // ponytail: JSON by instruction outside Claude, since many compatible services lack response_format json_schema.
-const jsonRules = (schema) => (schema ? `\n\nReply with one JSON object only, matching this JSON Schema:\n${JSON.stringify(schema)}` : '');
+export const jsonRules = (schema) => (schema ? `\n\nReply with one JSON object only, matching this JSON Schema:\n${JSON.stringify(schema)}` : '');
 const parsed = (text) => { try { return JSON.parse(text || '{}'); } catch { return null; } }; // null is reported to the model as invalid input
 
 const SEEN = 'The pictures from the tools you just used:';
@@ -414,8 +437,15 @@ async function runResponses(link, opts) {
   return converse(link, opts, convert(messages, forResponses), ask, (id, output) => ({ type: 'function_call_output', call_id: id, output }), (images) => ({ role: 'user', content: [{ type: 'input_text', text: SEEN }, ...images.map(forResponses)] }));
 }
 
-const claudeCode = (link, opts) => runClaudeCode(link, opts, (name, input) => useTool(opts.tools, name, input, opts.onStep));
-const codex = (link, opts) => runCodex(link, opts, (name, input) => useTool(opts.tools, name, input, opts.onStep));
+const program = (how) => (link, opts) => how(link, opts, (name, input) => useTool(opts.tools, name, input, opts.onStep));
+/** How each AI is asked. */
+function runnerOf({ id }) {
+  if (id === 'claude') return runClaude;
+  if (id === 'claudecode') return program(runClaudeCode);
+  if (id === 'codex') return program(runCodex);
+  if (AGENTS[id]) return program(runAcp);
+  return ['chatgpt', 'openai'].includes(id) ? runResponses : runCompatible;
+}
 
 /** What is said in "reply", the first field of a form, while the rest of the form is still being written. */
 export function spoken(json) {
@@ -448,8 +478,7 @@ export async function run(links, job) {
     try {
       const said = link.folder && await own?.(link, opts);
       if (said) return { ...said, via: link.name };
-      const how = link.id === 'claude' ? runClaude : link.id === 'claudecode' ? claudeCode : link.id === 'codex' ? codex : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;
-      return { result: await how(link, opts), via: link.name };
+      return { result: await runnerOf(link)(link, opts), via: link.name };
     } catch (err) {
       const why = explain(err, link.name);
       if (why.broke) opts.onBroke(link.id);

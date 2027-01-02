@@ -1,7 +1,7 @@
 // Everybody can have several chats with you, each in a project or in the office's own folder.
 // The one you are in keeps its lines in office.chats, where everything else looks for them. The others keep their own.
 const CHATS = 40; // for one person
-const LINES = 150; // that a chat keeps when you leave it. Claude Code and Codex keep all of it themselves
+const LINES = 150; // that a chat keeps when you leave it. Claude Code, Codex and the like keep all of it themselves
 
 /** The first thing you said, unless the chat has a name. */
 export function titleOf(thread, lines = thread.lines ?? []) {
@@ -10,7 +10,7 @@ export function titleOf(thread, lines = thread.lines ?? []) {
 }
 export const folderName = (folder) => folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
 
-/** A chat is { id, title, folder, app, session, fork }, and { at, lines } once you left it. session: where Claude Code or Codex keeps it. */
+/** A chat is { id, title, folder, app, session, fork }, and { at, lines } once you left it. session: where its program keeps it. */
 export function keepThreads(office, uid) {
   const of = (who) => ((office.threads ??= {})[who] ??= { now: { id: uid() }, old: [] });
   /** Puts the chat you are in with the others, unless nothing was said in it. Returns its id. */
@@ -42,7 +42,7 @@ export function keepThreads(office, uid) {
       return left;
     },
     drop(who, id) { const it = of(who); it.old = it.old.filter((t) => t.id !== id); },
-    /** Who already has this chat of Claude Code or Codex, and where. */
+    /** Who already has this chat of theirs, and where. */
     holder(session) {
       for (const [who, { now, old }] of Object.entries(office.threads ?? {})) {
         const t = [now, ...old].find((x) => x.session === session);

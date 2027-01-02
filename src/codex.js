@@ -1,70 +1,29 @@
 // Lets agents think with the Codex installed on this computer, under the account its owner signed in to there.
 // Krampus talks to it through its app server, the way OpenAI's own editor extension does (github.com/openai/codex, codex-rs/app-server).
 // It never looks at the sign-in.
-import { spawn } from 'node:child_process';
 import path from 'node:path';
-import readline from 'node:readline';
-import { asOne, find, first, offer, plain, surroundings } from './claudecode.js';
-import { end } from './shell.js';
+import { asOne, find, first, offer, plain } from './claudecode.js';
+import { Rpc } from './rpc.js';
 
 const win = process.platform === 'win32';
 const SIGN_IN = 'Codex is not signed in. Open a terminal, type codex, sign in there, then try again.';
 const MISSING = 'Codex is not installed on this computer. Get it at developers.openai.com/codex, sign in there, then try again.';
 const NAMES = win ? ['codex.exe', ...['x64/vendor/x86_64', 'arm64/vendor/aarch64'].map((k) => `node_modules/@openai/codex/node_modules/@openai/codex-win32-${k}-pc-windows-msvc/codex/codex.exe`)] : ['codex'];
 
-/** One running app server: a question and its answer on a line each, and news in between. */
-class Server {
-  over = false;
-  complaint = '';
-  asked = new Map();
-  n = 0;
-
-  /** news(method, params) hears what happens. answer(method, params) gives what Codex wants to know. */
-  constructor(link, { args = [], env = {}, cwd, news = () => {}, answer = async () => { throw new Error('Not here.'); } } = {}) { Object.assign(this, { link, args, env, cwd, news, answer }); }
-
-  async start() {
-    const [file, ...rest] = this.link.start ?? [await find(NAMES, MISSING)];
-    this.child = spawn(file, [...rest, 'app-server', ...this.args], { cwd: this.cwd, env: await surroundings(this.env), detached: !win, windowsHide: true });
-    const { child } = this;
-    child.stderr.setEncoding('utf8').on('data', (d) => { this.complaint = (this.complaint + d).slice(-1000); });
-    child.stdin.on('error', () => {});
-    this.gone = new Promise((done) => { child.on('close', done).on('error', (err) => { this.complaint = err.message; done(); }); }).then(() => {
-      this.over = true;
-      const err = plain(`Codex stopped before finishing. ${this.complaint.trim().split('\n').at(-1)}`.trim());
-      for (const { fail } of this.asked.values()) fail(err);
-      this.asked.clear();
-      this.news('over', err);
-    });
-    readline.createInterface({ input: child.stdout }).on('line', async (line) => {
-      let e;
-      try { e = JSON.parse(line); } catch { return; }
-      if (e.method && e.id !== undefined) {
-        try { this.write({ id: e.id, result: await this.answer(e.method, e.params ?? {}) }); } catch (err) { this.write({ id: e.id, error: { code: -32000, message: err.message } }); }
-      } else if (e.method) this.news(e.method, e.params ?? {});
-      else {
-        const it = this.asked.get(e.id);
-        this.asked.delete(e.id);
-        if (e.error) it?.fail(new Error(e.error.message)); else it?.done(e.result);
-      }
-    });
-    await this.call('initialize', { clientInfo: { name: 'krampus', title: 'Krampus', version: '1' }, capabilities: null });
-    this.write({ method: 'initialized' });
-    return this;
-  }
-  write(o) { if (!this.over) this.child.stdin.write(`${JSON.stringify(o)}\n`); }
-  call(method, params = {}) {
-    return new Promise((done, fail) => {
-      if (this.over) return fail(plain('Codex is not running.'));
-      this.asked.set(++this.n, { done, fail });
-      this.write({ id: this.n, method, params });
-    });
-  }
-  close() { if (!this.over && this.child?.pid) end(this.child); return this.gone; }
+/** Starts its app server, and says hello. made(server): before it does, so that it can be closed meanwhile. */
+async function serve(link, { args = [], ...how } = {}, made = () => {}) {
+  const [file, ...rest] = link.start ?? [await find(NAMES, MISSING)];
+  const server = new Rpc('Codex', [file, ...rest, 'app-server', ...args], how);
+  made(server);
+  await server.start();
+  try { await server.call('initialize', { clientInfo: { name: 'krampus', title: 'Krampus', version: '1' }, capabilities: null }); } catch (err) { await server.close(); throw err; }
+  server.write({ method: 'initialized' });
+  return server;
 }
 /** Starts one for a moment. */
 async function during(link, act) {
-  const server = new Server(link);
-  try { await server.start(); return await act(server); } finally { await server.close(); }
+  const server = await serve(link);
+  try { return await act(server); } finally { await server.close(); }
 }
 const left = (w) => w && { limit: 100, remaining: Math.round(100 - w.usedPercent), reset: w.resetsAt * 1000 };
 
@@ -101,21 +60,21 @@ export class OpenCodex {
     this.desk = await offer(about.tools, about.use);
     const quoted = JSON.stringify; // the same in TOML for plain text
     const asks = (tool) => [...about.rules.ask, ...about.rules.deny].includes(tool);
-    this.server = new Server(link, {
+    const how = {
       cwd: about.folder, env: { KRAMPUS_PASSWORD: this.desk.password },
       args: [
         '-c', `mcp_servers.krampus={url=${quoted(this.desk.address)},bearer_token_env_var="KRAMPUS_PASSWORD",tool_timeout_sec=86400,default_tools_approval_mode="approve"}`,
         ...(about.dirs?.length ? ['-c', `sandbox_workspace_write.writable_roots=${quoted(about.dirs)}`] : []),
       ],
       news: (method, p) => this.turn?.hear(method, p), answer: (method, p) => this.decide(method, p),
-    });
+    };
     try {
-      await this.server.start();
+      await serve(link, how, (server) => { this.server = server; });
       this.server.gone.then(() => this.desk.close());
-      const how = { cwd: about.folder, model: link.model, approvalPolicy: asks('Bash') ? 'untrusted' : 'on-request', sandbox: asks('Edit') ? 'read-only' : 'workspace-write', developerInstructions: about.system };
+      const chat = { cwd: about.folder, model: link.model, approvalPolicy: asks('Bash') ? 'untrusted' : 'on-request', sandbox: asks('Edit') ? 'read-only' : 'workspace-write', developerInstructions: about.system };
       let begun;
-      if (about.resume) begun = await this.server.call(about.fork ? 'thread/fork' : 'thread/resume', { threadId: about.resume, ...how }).catch((err) => { if (this.over) throw err; }); // forgotten there
-      if (!begun) { this.about = { ...about, resume: undefined }; begun = await this.server.call('thread/start', { ...how, ephemeral: !about.keep }); }
+      if (about.resume) begun = await this.server.call(about.fork ? 'thread/fork' : 'thread/resume', { threadId: about.resume, ...chat }).catch((err) => { if (this.over) throw err; }); // forgotten there
+      if (!begun) { this.about = { ...about, resume: undefined }; begun = await this.server.call('thread/start', { ...chat, ephemeral: !about.keep }); }
       this.session = begun.thread.id;
       const { account } = await this.server.call('account/read', { refreshToken: false });
       this.plan = account?.type === 'chatgpt';

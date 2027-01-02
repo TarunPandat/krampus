@@ -24,7 +24,7 @@ export const COMMANDS = [
   { name: 'todos', also: ['board', 'work'], words: 'The board with all tasks' },
   { name: 'stop', also: ['cancel'], words: 'Stop what they are doing' },
   { name: 'clear', also: ['reset', 'new'], words: 'Start a new chat. This one stays under Chats' },
-  { name: 'chats', also: ['resume', 'continue', 'projects', 'sessions'], words: 'Your chats and projects, also those of Claude Code and Codex' },
+  { name: 'chats', also: ['resume', 'continue', 'projects', 'sessions'], words: 'Your chats and projects, also those of Claude Code, Codex and the like' },
   { name: 'changes', also: ['diff', 'git'], words: 'What changed in the code, to commit and push' },
   { name: 'commit', also: [], words: 'Have the changes committed', arg: 'and push' },
   { name: 'fork', also: ['branch'], words: 'Go on in a copy of this chat' },

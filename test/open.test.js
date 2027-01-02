@@ -1,10 +1,11 @@
-// Claude Code and Codex that stay open for a chat, the chats they keep, and Git.
+// Claude Code, Codex and other coding agents that stay open for a chat, the chats they keep, and Git.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { acpChat, acpChats, between } from '../src/acp.js';
 import { listModels, run } from '../src/ai.js';
 import { claudesChat, claudesChats } from '../src/chats.js';
 import { codexChat, codexChats } from '../src/codex.js';
@@ -104,6 +105,74 @@ test('Codex works the same way, and for a single question too', async (t) => {
   assert.deepEqual(result, { asked: { type: 'object' } });
   assert.deepEqual(await codexChats(link), [{ id: 't1', folder: '/p', title: 'Fix the login', at: 1_000_000, trusted: false }]);
   assert.deepEqual(await codexChat(link, 't1'), [{ who: 'boss', text: 'Fix the login' }, { who: 'agent', text: 'Done.' }]);
+});
+
+test('every agent of the Agent Client Protocol works the same way', async (t) => {
+  const { threads, link, say, asked, folder } = await talk(t, 'grok', 'acp.js');
+  const tools = [{ name: 'remember', description: 'Keeps it', schema: { type: 'object' } }];
+  assert.deepEqual(await listModels(link), [{ id: 'big', name: 'Big' }, { id: 'small', name: 'Small' }], 'the one it uses comes first');
+  const used = [];
+  link.model = 'small';
+  link.effort = 'high';
+  const one = await say('Who are you?', { onUsage: (u) => used.push(u), about: { tools }, message: { attached: [[{ type: 'text', text: 'a file' }, { type: 'file', media: 'image/png', data: 'AA' }, { type: 'file', media: 'application/pdf', data: 'AA' }]] } });
+  assert.deepEqual([one.args, one.session, one.app, one.kinds], [['agent', 'stdio'], 's-new', 'grok', ['text', 'text', 'image', 'text']]);
+  assert.match(one.said, /^Who are you\?\n\n<office>[\s\S]*<your_role>\nYou are Mei\.\n<\/your_role>$/);
+  assert.equal(bare(one.said), 'Who are you?');
+  const [hello, signIn, [how, { cwd, mcpServers: [server] }], ...chosen] = one.log;
+  assert.deepEqual([hello, signIn, how, cwd, server.type, server.name], [['initialize', { fs: { readTextFile: false, writeTextFile: false }, terminal: false }], ['authenticate', 'cached_token'], 'new', folder, 'http', 'krampus']);
+  assert.match(server.headers[0].value, /^Bearer \S{20,}$/);
+  assert.deepEqual(chosen, [['mode', 'default'], ['model', 'small'], ['think', 'high']], 'it has to ask first, whatever its owner set');
+  assert.deepEqual([used[0].input, used[0].output], [10, 5]);
+
+  const steps = [];
+  const change = await threads.ask('chat', link, { folder, system: 'You are Mei.', tools, rules: { ask: ['Bash'], deny: [] }, keep: true }, { text: 'change it', boss: 'Ada' }, {
+    onStep: (s) => steps.push(s), use: () => async (_name, input) => { asked.push(wants(input.tool_name, input.input, folder)); return { text: JSON.stringify({ behavior: asked.length === 1 ? 'allow' : 'deny' }) }; },
+  });
+  assert.match(change.result, /^I will\. \n\n\{/, 'what it says between its steps stays');
+  const got = JSON.parse(change.result.slice(change.result.indexOf('{')));
+  assert.ok(!got.said.includes('your_role'), 'it hears once who it is');
+  assert.deepEqual([got.run, got.edit, got.mine, got.false, got.mail].map((o) => o.optionId), ['yes', 'no', 'yes', 'no', 'no'], 'never "always", and only the office\u2019s own tools go without asking');
+  assert.deepEqual(asked.map((a) => [a.kind, a.detail]), [['run', 'rm -rf dist'], ['change', '-a\n+b'], ['run', 'krampus__remember'], ['service', '']]);
+  assert.deepEqual([steps, change.changed], [['Running rm -rf dist', 'Changing a.js'], [path.resolve('/p/a.js')]]);
+
+  const about = { tools };
+  const { program } = await threads.ready('chat', link, { folder, system: 'You are Mei.', ...about, rules: { ask: ['Bash'], deny: [] }, keep: true });
+  assert.deepEqual(program.commands, [{ name: 'compress', words: 'Makes the chat shorter', arg: '' }]);
+  await assert.rejects(say('limit', { about }), /grok: You have hit your usage limit/);
+  const stopping = new AbortController();
+  setTimeout(() => stopping.abort(), 100);
+  await assert.rejects(say('wait', { about, signal: stopping.signal }));
+  assert.equal((await say('go on', { about })).log.length, one.log.length, 'stopping an answer does not end the chat');
+
+  await threads.close('chat');
+  const back = await say('again', { about: { resume: 's9' } });
+  assert.deepEqual([back.log[2][0], back.session], ['load', 's9']);
+  for (const old of [{ resume: 'forgotten' }, { resume: 's9', fork: true }]) { // the second cannot be copied there, so it starts a new one
+    await threads.close('chat');
+    const lost = await say('again', { about: old, message: { history: [{ role: 'user', content: 'Hello', seen: true }] } });
+    assert.equal(lost.session, 's-new');
+    assert.match(lost.said, /Ada: Hello/);
+  }
+});
+
+test('such an agent answers single questions, shows its chats, and says when nobody is signed in', async (t) => {
+  const { link } = await talk(t, 'qwencode', 'acp.js');
+  const plan = (content) => run([link], { system: 'Plan.', messages: [{ role: 'user', content }], schema: { type: 'object' } });
+  assert.match((await plan('x')).result.said, /^Answer this:\n\n<your_role>\nPlan\.\n\nReply with one JSON object only/);
+  assert.deepEqual((await plan('no json')).result, { reply: 'now' }, 'it gets a second try');
+  const at = Date.parse('2027-01-01');
+  const shop = path.resolve('/shop');
+  assert.deepEqual(await acpChats(link, [shop]), ['/home', shop].map((f) => ({ id: `s-${f}`, folder: f, title: 'Fix the login', at, trusted: false })));
+  assert.deepEqual((await acpChat(link, { id: 's9', folder: link.folder })).map((l) => [l.who, bare(l.text)]), [['boss', 'Fix the login'], ['agent', 'Looking.\n\nFixed.']]);
+  await assert.rejects(listModels({ ...link, start: [...link.start, 'signed-out'] }), /type qwen, sign in there/);
+  assert.equal(between('a\nb\nc\nb', 'a\nc\nb'), '-b');
+});
+
+test('npm’s .cmd files start on Windows', { skip: process.platform !== 'win32' }, async (t) => {
+  const { link, folder } = await talk(t, 'qwencode', 'acp.js');
+  const file = path.join(folder, 'my qwen.cmd');
+  await fs.writeFile(file, `@"${process.execPath}" "${path.join(import.meta.dirname, 'acp.js')}" %*\r\n`);
+  assert.equal((await listModels({ ...link, start: [file] })).length, 2);
 });
 
 test('a chat can go on with another AI, which then hears what was said', async (t) => {

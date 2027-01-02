@@ -71,6 +71,8 @@ Open Settings, then AI. Claude is the main AI by default. Pick a second service 
 | Claude | Yes, with a Claude Console account | Yes |
 | Claude plan, through your own Claude Code | In Claude Code | |
 | ChatGPT plan, through your own Codex | In Codex | |
+| Google account, through your own Antigravity CLI | In Antigravity CLI | |
+| Gemini CLI, Qwen Code, Grok Build, Cursor | In the program itself | |
 | ChatGPT Plus or Pro | Yes, uses your plan | |
 | OpenAI | | Yes |
 | OpenRouter (Claude, OpenAI, Qwen, Gemini and more) | Yes | Yes |
@@ -82,6 +84,13 @@ Open Settings, then AI. Claude is the main AI by default. Pick a second service 
 **To use your Claude plan**, install [Claude Code](https://claude.com/claude-code), sign in there, and press Connect under Claude Code in the settings. Krampus then runs the Claude Code on your computer for every answer. A chat with one person is a real Claude Code session that stays open, with its tools, connectors, skills and commands, so it answers as fast and as well as in a terminal. Krampus does not change Claude Code, never sees your sign-in, and leaves your own hooks out of the office. Your team and your own Claude Code share the limits of your plan, and a busy office can use them up; Settings, Usage shows what is left. If the plan belongs to your company, ask its admin first. Krampus is an independent project, not made or endorsed by Anthropic.
 
 **To use Codex**, install it, sign in there, and press Connect under Codex in the settings. Chats, projects and code changes then work the same way. This part is new and has so far been tested with a stand-in for Codex only, so please report what does not work.
+
+**To use Antigravity CLI, Gemini CLI, Qwen Code, Grok Build or Cursor**, install the program, sign in there once, and press Connect under its name in the settings. Krampus talks to all of them through the open [Agent Client Protocol](https://agentclientprotocol.com). Chats stay open, and they can use your projects, their own commands and the office's tools. What they want to do comes to you under the same rules as everything else. Two things to know:
+
+- Since June 2026 Gemini CLI works only with a company licence or a paid key. With a normal Google account, take Antigravity CLI.
+- Cursor has become Grok Build. Take Cursor here only if you still have its older program, `cursor-agent`.
+
+This part is new and has so far been tested with a stand-in only, not with the real programs, so please report what does not work.
 
 **To use the Claude Console**, press Sign in with Claude Console, which bills for use. Max, Ultra and Team plans include monthly Console credits, which you can claim on claude.ai under Settings, Billing. The button opens your browser at the Claude Console. The first time, it also fetches Anthropic's small open-source sign-in program and checks that it is the published one. You can also set things up in a terminal before starting the app:
 
@@ -132,7 +141,7 @@ Every chat has the same box: the office, and each of your people.
 
 Open a chat in the full window with the button at its top, or type `/full`. On the left are your chats with that person, and your projects.
 
-- **Your past chats.** The chats you had in Claude Code or Codex are listed by project. Open one and go on where you stopped. A chat that was used in the last ten minutes is continued as a copy, so that two windows do not write into the same one.
+- **Your past chats.** The chats you had in Claude Code, Codex, Antigravity CLI or Qwen Code are listed by project. Gemini CLI does not give out its old chats. Open one and go on where you stopped. A chat that was used in the last ten minutes is continued as a copy, so that two windows do not write into the same one.
 - **Projects.** *Open a folder* adds one. Krampus asks before it opens a project for the first time, unless you already trust that folder in Claude Code. From then on your team can read and change the files in it, until you choose *Close project*.
 - **Changes** shows what is different since the last commit, file by file. Open a file to see its lines, or the whole file. Tick what belongs together, write what changed or let the person write it, and commit, or commit and push. You can also change the branch, start a new one, and get the latest from the server.
 - **Commands.** With Claude Code, its own commands are in the list after a slash as well: `/context`, `/compact`, `/code-review` and the rest. `/clear` starts a new chat, `/chats` lists the old ones, `/fork` goes on in a copy, `/diff` opens the changes.
@@ -148,7 +157,7 @@ Press the microphone or the waves and speak. Speech is turned into text on your 
 - The office, chats, library and usage are saved in the app's own data folder on your computer.
 - Keys and sign-ins are encrypted with your system's key store.
 - What your agents need for a request, including parts of library documents, goes to the AI service you chose and nowhere else. There is no Krampus server and no tracking.
-- If Claude Code or Codex is connected, Krampus lists the chats you had there, and reads one when you open it. They stay where they are.
+- If Claude Code, Codex or another AI program is connected, Krampus lists the chats you had there, and reads one when you open it. They stay where they are.
 - With Claude Code connected, your team can read what your connectors there give access to, such as mail and messages. What they read goes to Claude, and to the AI you chose. Settings, Connections switches this off, for one service or for all.
 - When an agent looks for a new skill, the few words it searches for go to skills.sh, the public collection. Set looking at websites to "Not allowed" under Settings, Tools and it stays at the skills you have.
 - Speech is turned into text on your computer, and files you attach stay in the office folder. What is in them goes to the AI you chose when somebody reads them.
@@ -168,7 +177,8 @@ No build step: the window loads plain ES modules.
 |---|---|
 | `src/main.js` | Window, saved data, the calls the page may make |
 | `src/ai.js`, `src/brain.js` | Talking to AI services, and what each agent knows and can do |
-| `src/claudecode.js`, `src/codex.js`, `src/threads.js`, `src/chats.js` | Running your Claude Code or Codex, keeping a chat open, and finding past ones |
+| `src/claudecode.js`, `src/codex.js`, `src/acp.js`, `src/rpc.js` | Running the AI programs on your computer: Claude Code, Codex, and those that speak the Agent Client Protocol |
+| `src/threads.js`, `src/chats.js` | Keeping a chat with them open, and finding past ones |
 | `src/git.js` | What changed in a project, commits and branches |
 | `src/library.js`, `src/usage.js`, `src/signin.js` | Documents, cost and limits, browser sign-ins |
 | `src/rules.js` | What is critical, and who has to say yes |

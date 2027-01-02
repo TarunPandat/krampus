@@ -125,7 +125,7 @@ function usageTab(go) {
     total.unpriced ? h('p', { class: 'hint' }, `The price of ${short(total.unpriced)} tokens is not known, so they are not in the cost. Set a token limit to cover them.`) : null,
     h('div', { class: 'pair' }, field('Monthly limit in dollars', set('dollars', 1)), field('Monthly limit in tokens', set('tokens', 100000))),
     h('p', { class: 'hint' }, 'At the limit, no new work starts. A task that is already going is finished. Costs are an estimate from published prices; your provider’s bill is what counts.'),
-    ...plans.map((p) => h('p', {}, p.program ? `Using your plan through ${p.name}. ` : `Using ${p.name} plan. `, h('a', { href: p.usageUrl, target: '_blank', rel: 'noreferrer' }, 'Manage usage'))),
+    ...plans.map((p) => h('p', {}, p.program ? `Using your plan through ${p.name}. ` : `Using ${p.name} plan. `, p.usageUrl ? h('a', { href: p.usageUrl, target: '_blank', rel: 'noreferrer' }, 'Manage usage') : null)),
     live.length ? h('h3', {}, 'What your providers allow') : null, ...live,
     table('Model', usage.models, (k) => { const [id, ...m] = k.split('/'); return `${modelName({ id: m.join('/') })}${id === 'claude' ? '' : `, ${providers.find((p) => p.id === id)?.name ?? id}`}`; }),
     table('Colleague', usage.people, (k) => k),

@@ -1,8 +1,9 @@
-// Keeps a real Claude Code or Codex open for each chat, so that an answer starts at once and goes on where the chat was.
+// Keeps a real Claude Code, Codex or other coding agent open for each chat, so that an answer starts at once and goes on where the chat was.
+import { AGENTS, OpenAcp } from './acp.js';
 import { OpenClaudeCode } from './claudecode.js';
 import { OpenCodex } from './codex.js';
 
-const PROGRAMS = { claudecode: OpenClaudeCode, codex: OpenCodex };
+const PROGRAMS = { claudecode: OpenClaudeCode, codex: OpenCodex, ...Object.fromEntries(Object.keys(AGENTS).map((id) => [id, OpenAcp])) };
 const IDLE = 10 * 60_000;
 const MOST = 3; // that stay open for the next message. Each takes a few hundred megabytes
 const QUIET = { error: true, text: 'Nobody is talking with you right now.' };
@@ -19,7 +20,7 @@ function compose({ text, attached = [], history = [], boss, facts = [], now }, i
   ];
 }
 /** What the boss wrote, without what Krampus put after it. */
-export const bare = (text) => text.replace(/\s*<(earlier_in_this_chat|office|office_now|company_library|your_report|system-reminder|task-notification|local-command-\w+|command-\w+)>[\s\S]*?<\/\1>/g, '').replace(/\n\n\(The files they attached follow\.[^)]*\)/, '').trim();
+export const bare = (text) => text.replace(/\s*<(earlier_in_this_chat|your_role|office|office_now|company_library|your_report|system-reminder|task-notification|local-command-\w+|command-\w+)>[\s\S]*?<\/\1>/g, '').replace(/\n\n\(The files they attached follow\.[^)]*\)/, '').trim();
 
 export class Threads {
   open = new Map(); // chat -> { program, made, told, busy, use, used, timer }

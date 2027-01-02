@@ -291,7 +291,7 @@ function answerTask(t, text) {
 const self = (a) => ({ brain: a.brain, effort: a.effort, me: card(a), team: roster(), leads: leads(a), notes: [...(office.notes ?? []), ...(a.notes ?? [])] });
 /** The AI they think with. */
 const aiOf = (a) => { const id = (a.brain ?? 'auto').split(':')[0]; return id === 'auto' ? mainAI() : store.settings.providers.find((x) => x.id === id); };
-/** Claude Code and Codex are in the project's folder by themselves. Every other AI has to know where it is. */
+/** Claude Code, Codex and the like are in the project's folder by themselves. Every other AI has to know where it is. */
 const inProject = (a, folder) => (folder && !aiOf(a)?.program ? `\n\nThis is about the project in ${folder}. Use full paths there.` : '');
 
 /** Lets someone think: one job for the AI, with their progress and everything they do in the office. */
@@ -796,7 +796,7 @@ async function talkTo(id, text, files, job) {
   const about = knows(a);
   about.now += inProject(a, thread.folder);
   const out = await think(a, { id: job, kind: 'chat', thread, history: past, text: theirs ? text : asSaid(text), attached: files.map((f) => f.path), ...about }, { words: text, files, onText: (e) => { line.hear(e); voice?.hear(e); }, onStep: line.step });
-  if (out.session) { // Claude Code or Codex keeps this chat, and knows what was said up to here
+  if (out.session) { // their own program keeps this chat, and knows what was said up to here
     Object.assign(thread, { session: out.session, app: out.app, fork: false });
     heard.forEach((l) => (l.seen = true));
   }
@@ -852,7 +852,7 @@ async function tellOffice(text, files, job) {
 const abilities = new Map(); // person -> the commands of their own Claude Code
 const ownCommand = (chat, text) => { const c = split(text); return !!c && !!abilities.get(chat)?.some((x) => x.name.toLowerCase() === c.name); };
 let warming;
-/** Gets their Claude Code or Codex going when you open the chat, so that the first answer does not have to wait for it. Costs nothing. */
+/** Gets their own program going when you open the chat, so that the first answer does not have to wait for it. Costs nothing. */
 function warm(id = open) {
   clearTimeout(warming);
   warming = setTimeout(async () => {
@@ -878,7 +878,7 @@ function enter(id, left) {
   $('dock').querySelector('.composer textarea')?.focus();
 }
 const newChat = (id, about) => { if (free(id)) enter(id, threads.start(id, about)); };
-/** Goes on with a chat of Claude Code or Codex, here. */
+/** Goes on with a chat of Claude Code, Codex or the like, here. */
 async function openPast(id, past) {
   const there = threads.holder(past.id);
   if (there && agent(there.who)) {
@@ -1141,7 +1141,7 @@ function renderChats() {
   box.replaceChildren(...chatList({ name: nameOf(open), now: threads.now(open), lines: office.chats[open] ?? [], old: threads.old(open), seen: projects, find }, {
     ago, redraw: renderChats,
     go: (id) => free(open) && enter(open, threads.go(open, id)),
-    drop: (t) => confirmDialog('Delete this chat?', `“${titleOf(t)}” is taken out of Krampus.${t.session ? ' Claude Code or Codex may still have its own copy.' : ''}`, 'Delete it', () => { threads.drop(open, t.id); desk.closeThread({ id: t.id }); save(); renderChats(); }),
+    drop: (t) => confirmDialog('Delete this chat?', `“${titleOf(t)}” is taken out of Krampus.${t.session ? ` ${store.settings.providers.find((p) => p.id === t.app)?.name ?? 'Their AI'} may still have its own copy.` : ''}`, 'Delete it', () => { threads.drop(open, t.id); desk.closeThread({ id: t.id }); save(); renderChats(); }),
     start: async (folder) => { const place = await inFolder(folder); if (place) newChat(open, place); },
     past: (c) => openPast(open, c),
     close: async (folder) => { await desk.closeProject({ folder }); lookProjects(); },
@@ -1895,6 +1895,7 @@ function taskView(t) {
 // ---------- start ----------
 desk.onEvent((e) => {
   if (e.type === 'programs') { programs = e.count; if (!open) renderDock(); if (tab === 'running') lookRunning(); return; }
+  if (e.type === 'projects') { projects = e.projects; if (full) renderChats(); return; }
   if (e.type !== 'settings') return live.get(e.id)?.(e);
   setSettings(e.settings);
   refreshSettings();

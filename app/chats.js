@@ -1,4 +1,4 @@
-// The left side of the full screen chat: your chats with somebody, and the projects and chats of Claude Code and Codex.
+// The left side of the full screen chat: your chats with somebody, and the projects and chats of Claude Code, Codex and the like.
 import { h, store } from './ui.js';
 import { folderName, titleOf } from './threads.js';
 
