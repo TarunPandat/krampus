@@ -1,5 +1,7 @@
 // Ties it together: the company's data, the panels, and what happens when the boss speaks.
+import { Boss } from './boss.js';
 import { Sim } from './sim.js';
+import { walkAbout } from './walk.js';
 import { World } from './world.js';
 import { buildLayout, fromTemplate, hasDesks, roomName, withRoom } from './plan.js';
 import { ROLES, NAMES, FIRST_TEAM, isRunner, verdict } from './roles.js';
@@ -87,10 +89,13 @@ const sim = new Sim({
   },
 });
 
+const you = new Boss(sim); // where you are and what you do there
+
 const approval = (id) => approvals.find((x) => x.who === id);
 const needsYou = (id) => !!approval(id) || taskOf(id)?.status === 'asking';
 
 function describe(id) {
+  if (id === 'boss') return { name: 'You', line: 'Walk around', state: 'idle', bubble: '' };
   const bot = sim.bots.get(id);
   const { doing } = sim.status(id, nameOf);
   const t = taskOf(id);
@@ -104,7 +109,7 @@ function describe(id) {
 }
 await Promise.all(['700 20px "Barlow Semi Condensed"', '600 20px "Barlow Semi Condensed"', '400 15px Barlow'].map((f) => document.fonts.load(f)));
 document.body.classList.toggle('mac', desk.platform === 'darwin');
-const world = new World($('stage'), { describe, onPick: openAgent, onVacant: (room) => hireDialog(null, { room }) });
+const world = new World($('stage'), { describe, onPick: (id) => (id === 'boss' ? walk.enter() : openAgent(id)), onVacant: (room) => hireDialog(null, { room }) });
 
 const showsPeople = () => store.settings.look.body !== 'robots';
 const dress = (a) => world.add(a.id, { name: a.name, color: colorOf(a.dept), role: a.role, lead: a.lead, hair: a.hair, skin: a.skin });
@@ -127,11 +132,14 @@ function rebuild() {
 function putUp() {
   const { company, hair = 'short', skin = '2' } = store.settings.look;
   world.construct(layout, { colorOf, company: company || 'Krampus', people: showsPeople(), boss: { hair, skin } });
+  you.pods = !showsPeople();
+  you.learn(world.solids);
 }
 putUp();
 world.setLight(store.settings.look.light ?? 'day');
 office.team.sort((a, b) => !!b.lead - !!a.lead).forEach((a) => seat(a, true));
 
+const walk = walkAbout({ world, boss: you, talk: openAgent, nameOf, changed: (on) => $('walk').setAttribute('aria-pressed', on) });
 let last = performance.now();
 let skipped = 0;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -143,6 +151,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   last = now;
   for (let left = dt; left > 0; left -= 0.05) sim.tick(Math.min(left, 0.05));
   if (!document.body.classList.contains('full')) world.update(sim, now / 1000, calm ? 1 : dt, Object.keys(drafts).length > 0); // the chat covers it
+  walk.draw(now);
 })(last);
 
 // ---------- people ----------
@@ -610,7 +619,7 @@ const ACTIONS = {
       onArrive() {
         if (food.length) sim.serve(mate ? mate.id : 'boss', food);
         addLine(a.id, 'note', `Brought ${who} ${what}.`);
-        if (!mate) toast(`${a.name} is in your office with ${what}.`);
+        if (!mate) toast(you.out ? `${a.name} brought you ${what}.` : `${a.name} is in your office with ${what}.`);
       },
       lost: () => addLine(a.id, 'note', `Could not get to ${mate ? mate.name : 'your office'} with ${what}.`),
     });
@@ -1343,7 +1352,7 @@ function renderWho() {
         else if (!layout.spots.some((s) => s.kind === 'boss')) return toast('You have no office to call people to. Add one under Layout.');
         else { called.add(a.id); if (t) toast(`${a.name} will come when this task is done.`); }
         renderWho();
-      } }, here ? 'Send back' : 'Call to my office'),
+      } }, here ? 'Send back' : you.out ? 'Call to me' : 'Call to my office'),
       h('button', { class: 'btn', onclick: () => taskDialog(a.id) }, 'Give a task'),
       h('button', { class: 'btn', onclick: () => hireDialog(a) }, 'Edit'),
       browsing.has(a.id) ? h('button', { class: 'btn', onclick: () => desk.showBrowser({ who: a.name }) }, 'See their browser') : null,
@@ -1921,7 +1930,8 @@ const command = composer($('command'), { label: 'Tell the office what you need, 
 command.addEventListener('focus', () => { if (office.chats.office?.length) $('log').hidden = false; });
 $('stage').addEventListener('pointerdown', (e) => { if (!e.target.closest('#front')) { if ($('front').classList.contains('tall')) tall(false); $('log').hidden = true; } });
 for (const [id, sign, words, action] of [
-  ['whole', ICON.whole, 'Whole office', () => { world.goHome(); if (open) show(tab); }],
+  ['walk', ICON.walk, 'Walk around', () => (walk.on ? walk.leave() : walk.enter())],
+  ['whole', ICON.whole, 'Whole office', () => { walk.leave(); world.goHome(); if (open) show(tab); }],
   ['layout', ICON.plan, 'Layout', layoutDialog],
   ['company', ICON.people, 'Company', () => company()],
   ['library', ICON.books, 'Library', openLibrary],
@@ -1934,7 +1944,7 @@ for (const [id, sign, words, action] of [
 }
 $('connect').addEventListener('click', () => openSettings('ai', 'claude'));
 $('usage').addEventListener('click', async () => { const u = await desk.usage(); if (!u.error) setSettings({ usage: u }); openSettings('usage'); });
-document.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || $('dialog').open) return; if (full) setFull(false); else if (open) { world.goHome(); show(tab); } else if ($('front').classList.contains('tall')) tall(false); });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || $('dialog').open) return; if (full) setFull(false); else if (open) { world.goHome(); show(tab); } else if (walk.on) walk.leave(); else if ($('front').classList.contains('tall')) tall(false); });
 /** The line between the office and the panel can be dragged. Two clicks bring back the usual width. */
 function widen(px) {
   const size = Number(getComputedStyle(document.documentElement).getPropertyValue('--size')) || 1;

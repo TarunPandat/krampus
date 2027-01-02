@@ -32,6 +32,7 @@ export const ICON = {
   sound: icon('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>'),
   muted: icon('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="m17 9 5 6M22 9l-5 6"/>'),
   people: icon('<circle cx="9" cy="8" r="3.4"/><path d="M3 20c0-4 2.6-6 6-6s6 2 6 6"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16.5 14.2c2.9 0 4.5 1.8 4.5 4.8"/>'),
+  walk: icon('<circle cx="13" cy="4.5" r="2"/><path d="M12.5 9 11 14.5l3.5 2.5 1 4.5M11 14.5 8 21M12.5 9 9 10.5 7.5 13.5M12.5 9l2.5 3 3 .8"/>'),
   whole: icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   small: icon('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>'),
   chats: icon('<path d="M3 4h13v9H9l-3.5 3v-3H3z"/><path d="M19 9h2v8h-2v3l-3.5-3H11"/>'),

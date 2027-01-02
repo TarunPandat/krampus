@@ -13,11 +13,11 @@ import { FLOOR, blob, glass, lettering, metal, outside, slab, tint, view, wallSh
 
 const DEFAULT_FLOOR = { dept: 'carpet', cabin: 'walnut', boss: 'walnut', meeting: 'carpet', cafe: 'checker', toilets: 'tile', lounge: 'oak' };
 
-/** What the sky is doing: sun colour, strength and direction, fill light, reflections, garden tint, background. */
+/** What the sky is doing: sun colour, strength and direction, fill light, reflections, garden tint, background, and the sky you see when you stand in it. */
 const LIGHT = {
-  day: { sun: '#fff3dc', power: 3.3, from: [0.42, 1, 0.62], fill: 0.62, env: 0.52, garden: '#ffffff', sky: '#c3d0bd' },
-  evening: { sun: '#ffb070', power: 3.4, from: [-0.95, 0.62, 0.5], fill: 0.5, env: 0.42, garden: '#e3b996', sky: '#b79a77' },
-  night: { sun: '#a9bcff', power: 0.55, from: [0.5, 1, 0.5], fill: 0.7, env: 0.75, garden: '#4a5f8c', sky: '#1a2440' },
+  day: { sun: '#fff3dc', power: 3.3, from: [0.42, 1, 0.62], fill: 0.62, env: 0.52, garden: '#ffffff', sky: '#c3d0bd', above: '#a6cdea' },
+  evening: { sun: '#ffb070', power: 3.4, from: [-0.95, 0.62, 0.5], fill: 0.5, env: 0.42, garden: '#e3b996', sky: '#b79a77', above: '#e9b58c' },
+  night: { sun: '#a9bcff', power: 0.55, from: [0.5, 1, 0.5], fill: 0.7, env: 0.75, garden: '#4a5f8c', sky: '#1a2440', above: '#131c36' },
 };
 export function lightNow(choice) {
   if (LIGHT[choice]) return choice;
@@ -27,7 +27,7 @@ export function lightNow(choice) {
 
 export class World {
   constructor(stage, { describe, onPick, onVacant }) {
-    Object.assign(this, { stage, describe, onPick, robots: new Map(), greens: new Set(), selected: null, follow: null, size: { w: 40, d: 28 } });
+    Object.assign(this, { stage, describe, onPick, robots: new Map(), greens: new Set(), selected: null, follow: null, walking: false, back: 3.2, room: 3.2, solids: [], size: { w: 40, d: 28 } });
     let r;
     try { r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); } catch {
       // No usable graphics: everyone keeps walking and working, only the picture is missing.
@@ -43,7 +43,7 @@ export class World {
     const chip = gl?.getExtension('WEBGL_debug_renderer_info');
     this.soft = Boolean(chip) && /swiftshader|llvmpipe|basic render/i.test(gl.getParameter(chip.UNMASKED_RENDERER_WEBGL)); // drawn by the processor
     r.setPixelRatio(Math.min(devicePixelRatio, 2));
-    r.shadowMap.enabled = true;
+    Object.assign(r.shadowMap, { enabled: true, autoUpdate: false }); // new shadows in every second picture, see update: nobody notices, and they are a quarter of the work
     r.toneMapping = THREE.NeutralToneMapping;
     r.domElement.setAttribute('aria-hidden', 'true');
     stage.append(r.domElement);
@@ -75,7 +75,7 @@ export class World {
     const hit = (e) => {
       const b = r.domElement.getBoundingClientRect();
       ray.setFromCamera(new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), this.camera);
-      const robot = ray.intersectObjects([...this.robots.values()].map((x) => x.hit), false)[0];
+      const robot = ray.intersectObjects([this.you, ...this.robots.values()].map((x) => x.hit), false)[0];
       if (robot) return { id: robot.object.userData.id };
       const p = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
       const room = p && this.layout?.rooms.find((q) => hasDesks(q) && !q.dept && p.x > q.x && p.x < q.x + q.w && p.z > q.z && p.z < q.z + q.d);
@@ -84,13 +84,13 @@ export class World {
     let down;
     r.domElement.addEventListener('pointerdown', (e) => (down = [e.clientX, e.clientY]));
     r.domElement.addEventListener('pointerup', (e) => {
-      if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+      if (this.walking || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
       const h = hit(e);
       if (h.id) onPick(h.id);
       else if (h.vacant) onVacant(h.vacant);
     });
     r.domElement.addEventListener('pointermove', (e) => {
-      if (e.buttons) return;
+      if (e.buttons || this.walking) return;
       const h = hit(e);
       r.domElement.style.cursor = h.id || h.vacant ? 'pointer' : 'grab';
     });
@@ -99,7 +99,7 @@ export class World {
   // ---------- the building ----------
   /**
    * Puts up the office for a floor plan, replacing whatever stood there. colorOf(dept) gives a department its colour,
-   * people says whether agents look like people or robots, and boss is how the figure at your desk looks.
+   * people says whether agents look like people or robots, and boss is how you look.
    */
   construct(layout, { colorOf, company, people, boss }) {
     this.people = people;
@@ -111,6 +111,7 @@ export class World {
     this.layout = layout;
     this.size = layout.size;
     this.moving = [];
+    this.solids = []; // what you bump into in the garden
     const { w, d } = layout.size;
     const fixed = new THREE.Group();
     const colorFor = (r) => (r.dept ? colorOf(r.dept) : '#9aa5ad');
@@ -151,7 +152,7 @@ export class World {
         }
         place.add(own);
       };
-      build[f.kind](g, { ...f, people, boss, color: f.dept ? colorOf(f.dept) : '#9aa5ad', spot: spotIds.get(`${f.room}:${f.index}`) }, { live: (fn) => this.moving.push(fn), loose });
+      build[f.kind](g, { ...f, people, color: f.dept ? colorOf(f.dept) : '#9aa5ad', spot: spotIds.get(`${f.room}:${f.index}`) }, { live: (fn) => this.moving.push(fn), loose });
       fixed.add(g);
     }
 
@@ -169,14 +170,18 @@ export class World {
       const b = layout.spots.find((s) => s.pair === a.pair && s !== a);
       if (!b) continue;
       const pong = mesh(ball(0.03), glow('#ffffff'), 0, 1, 0, place);
-      this.moving.push(({ busy, t }) => {
-        pong.visible = busy.has(a.id) && busy.has(b.id);
-        pong.position.set((a.x + b.x) / 2 + Math.sin(t * 2.6) * 1.55, 0.78 + Math.abs(Math.cos(t * 5.2)) * 0.32, a.z + Math.sin(t * 1.3) * 0.3);
+      this.moving.push(({ busy, t, boss }) => {
+        const yours = boss.game?.spot.pair === a.pair;
+        pong.visible = yours ? !!boss.ball : busy.has(a.id) && busy.has(b.id);
+        if (yours && boss.ball) pong.position.copy(boss.ball);
+        else pong.position.set((a.x + b.x) / 2 + Math.sin(t * 2.6) * 1.55, 0.78 + Math.abs(Math.cos(t * 5.2)) * 0.32, a.z + Math.sin(t * 1.3) * 0.3);
       });
     }
 
     place.add(flatten(fixed));
     this.scene.add(place);
+    if (this.you) this.scene.remove(this.you.robot.root);
+    this.you = this.figure('boss', new Human({ name: 'You', color: '#8f2f33', role: 'Boss', ...boss }), this.you?.tag);
     this.setLight(this.light ?? 'day');
     this.resize();
   }
@@ -305,6 +310,7 @@ export class World {
   }
 
   garden({ size: { w, d }, entrance: e }, fixed, place, company) {
+    const solid = (x, z, wide, deep) => this.solids.push({ x0: x - wide / 2, x1: x + wide / 2, z0: z - deep / 2, z1: z + deep / 2 });
     const yard = new THREE.Group();
     yard.add(slab({ x: w / 2 - 160, z: d / 2 - 160, w: 320, d: 320 }, outside.lawn(), -0.16));
     yard.add(slab({ x: -1.7, z: -1.7, w: w + 3.4, d: d + 3.4 }, outside.paving(), -0.12));
@@ -322,7 +328,11 @@ export class World {
       if (Math.abs(x) < 2.4) continue;
       const line = mesh(rounded(0.09, 0.01, 4.6, 0.003), paint('#f2f2ee', 0.9), x, -0.105, 7.9, front);
       line.castShadow = false;
-      if ([1, 3, 4, 9, 12].includes(i) && Math.abs(x + 1.35) > 2.8) car(front, x + 1.35, 7.8, i % 2 ? 0 : Math.PI, ['#f1f1ee', '#b5302a', '#2d4f86', '#8b949b', '#23292f'][i % 5]);
+      if (![1, 3, 4, 9, 12].includes(i) || Math.abs(x + 1.35) <= 2.8) continue;
+      car(front, x + 1.35, 7.8, i % 2 ? 0 : Math.PI, ['#f1f1ee', '#b5302a', '#2d4f86', '#8b949b', '#23292f'][i % 5]);
+      front.updateMatrix();
+      const at = new THREE.Vector3(x + 1.35, 0, 7.8).applyMatrix4(front.matrix);
+      solid(at.x, at.z, ...(e.side === 'n' || e.side === 's' ? [1.8, 4.1] : [4.1, 1.8]));
     }
     fixed.add(yard, front);
     const words = lettering(company, 1.15, '#4b4438', 0.8);
@@ -344,11 +354,17 @@ export class World {
       const far = 5 + (hash(`t${i}`) % 100) / 9;
       const x = w / 2 + Math.cos(a) * (w / 2 + far);
       const z = d / 2 + Math.sin(a) * (d / 2 + far + 1.5);
-      if (!inFront(x, z)) tree(green, x, z, i);
+      if (inFront(x, z)) continue;
+      tree(green, x, z, i);
+      solid(x, z, 0.3, 0.3);
     }
     for (const [side, x, z, len, ry] of [['n', w / 2, -3, w - 2, 0], ['s', w / 2, d + 3, w - 2, 0], ['w', -3, d / 2, d - 2, Math.PI / 2], ['e', w + 3, d / 2, d - 2, Math.PI / 2]]) {
       if (side === e.side) continue;
-      for (let k = -len / 2 + 1; k < len / 2; k += 2.02) mesh(rounded(2, 0.62, 0.75, 0.2), paint(k % 4 > 0 ? '#4d7a3d' : '#578545', 1), x + Math.cos(ry) * k, 0.16, z + Math.sin(ry) * k, green).rotation.y = ry;
+      for (let k = -len / 2 + 1; k < len / 2; k += 2.02) {
+        const [hx, hz] = [x + Math.cos(ry) * k, z + Math.sin(ry) * k];
+        mesh(rounded(2, 0.62, 0.75, 0.2), paint(k % 4 > 0 ? '#4d7a3d' : '#578545', 1), hx, 0.16, hz, green).rotation.y = ry;
+        solid(hx, hz, ...(ry ? [0.75, 2] : [2, 0.75]));
+      }
     }
     green.traverse(({ material: m }) => { if (m) { m.userData.own ??= m.color.clone(); this.greens.add(m); } });
     fixed.add(green);
@@ -368,8 +384,9 @@ export class World {
     this.sun.shadow.camera.updateProjectionMatrix();
     this.fill.intensity = l.fill;
     this.scene.environmentIntensity = l.env;
-    this.scene.background = new THREE.Color(l.sky);
-    this.scene.fog = new THREE.Fog(l.sky, 110, 300);
+    const sky = this.walking ? l.above : l.sky;
+    this.scene.background = new THREE.Color(sky);
+    this.scene.fog = this.walking ? new THREE.Fog(sky, 40, 170) : new THREE.Fog(sky, 110, 300);
     for (const m of Object.values(outside)) m().color.set(l.garden);
     for (const m of this.greens) m.color.set(l.garden).multiply(m.userData.own);
     view().color.set({ day: '#ffffff', evening: '#ffcf9e', night: '#2c3a63' }[lightNow(choice)]);
@@ -377,7 +394,11 @@ export class World {
 
   // ---------- robots ----------
   add(id, look) {
-    const robot = new (this.people ? Human : Robot)(look);
+    this.robots.set(id, this.figure(id, new (this.people ? Human : Robot)(look)));
+  }
+
+  /** Puts somebody in the office, with a name tag and something to click on. */
+  figure(id, robot, tag) {
     const hit = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 0.9), glow('#ffffff'));
     hit.visible = false;
     hit.userData.id = id;
@@ -385,12 +406,14 @@ export class World {
     robot.root.add(hit);
     this.scene.add(robot.root);
 
-    const tag = document.createElement('button');
-    tag.className = 'tag';
-    tag.innerHTML = '<q hidden></q><b></b><span></span>';
-    tag.addEventListener('click', () => this.onPick(id));
-    this.tags.append(tag);
-    this.robots.set(id, { robot, hit, tag, parts: [...tag.children], shown: '' });
+    if (!tag) {
+      tag = document.createElement('button');
+      tag.className = 'tag';
+      tag.innerHTML = '<q hidden></q><b></b><span></span>';
+      tag.addEventListener('click', () => this.onPick(id));
+      this.tags.append(tag);
+    }
+    return { robot, hit, tag, parts: [...tag.children], shown: '' };
   }
 
   remove(id) {
@@ -402,7 +425,40 @@ export class World {
     if (this.follow === id) this.goHome();
   }
 
-  focus(id) { this.follow = id; this.home = false; this.lowering = 1.6; }
+  /** You walk through the office, or look down on it again. */
+  walk(on) {
+    this.walking = on;
+    this.controls.enabled = !on;
+    Object.assign(this.camera, on ? { fov: 55, near: 0.06, far: 260 } : { fov: 24, near: 1, far: 400 });
+    this.camera.updateProjectionMatrix();
+    this.room = 0.6; // starts close to you and moves back
+    this.you.robot.head.visible = true;
+    this.setLight(this.light);
+    this.goHome();
+  }
+
+  /** The camera behind you, or in place of your eyes. */
+  behind(boss, dt) {
+    const { root, body, head } = this.you.robot;
+    const at = new THREE.Vector3(root.position.x, root.position.y + body.position.y + 0.57, root.position.z);
+    const level = Math.cos(boss.pitch);
+    const dir = new THREE.Vector3(Math.sin(boss.yaw) * level, Math.sin(boss.pitch), Math.cos(boss.yaw) * level);
+    const glassy = this.layout.plan.walls === 'glass'; // you can look over the others
+    const far = this.back * boss.sight(at, at.clone().addScaledVector(dir, -this.back), (w) => w.outer || glassy) - 0.3;
+    const eyes = boss.eyes || far < (boss.doing?.spot?.sit ? 1.5 : 0.7); // also where there is no room behind you
+    head.visible = !eyes;
+    this.room = eyes ? 0.6 : this.room + (far - this.room) * (far < this.room ? 1 : 1 - Math.exp(-5 * dt)); // a wall pushes it closer at once
+    if (eyes) this.camera.position.copy(at).addScaledVector(dir, 0.08);
+    else {
+      at.y += 0.12;
+      this.camera.position.copy(at).addScaledVector(dir, -this.room);
+      this.camera.position.y = Math.max(0.15, this.camera.position.y);
+    }
+    this.camera.lookAt(this.camera.position.clone().add(dir));
+    this.controls.target.copy(at);
+  }
+
+  focus(id) { if (this.walking) return; this.follow = id; this.home = false; this.lowering = 1.6; }
   goHome() { this.follow = null; this.home = true; }
 
   resize() {
@@ -477,17 +533,28 @@ export class World {
 
   update(sim, t, dt, talking) {
     this.keepUp(dt);
-    if (this.home || this.follow) this.settle(1 - Math.exp(-4 * dt), dt);
-    this.controls.update();
+    const { boss } = sim;
+    const me = this.you.robot.root;
+    const to = new THREE.Vector3(boss.x, boss.y + (boss.inside ? (boss.out ? 0 : 0.03) : -0.12), boss.z);
+    me.position.lerp(to, me.position.distanceTo(to) > 3 ? 1 : 1 - Math.exp(-18 * dt));
+    me.rotation.y += Math.atan2(Math.sin(boss.ry - me.rotation.y), Math.cos(boss.ry - me.rotation.y)) * Math.min(1, dt * 14);
+    const { doing } = boss;
+    const ahead = Math.atan2(Math.sin(boss.yaw - boss.ry), Math.cos(boss.yaw - boss.ry));
+    this.you.robot.animate(t, dt, { ...boss.pose, walked: boss.walked, lookAt: this.walking && !boss.moving && Math.abs(ahead) < 2 ? Math.max(-0.9, Math.min(0.9, ahead)) : 0, move: doing?.moves ? moveAt(doing.moves, (sim.now - doing.since) / BEAT) : null });
+    if (this.walking) this.behind(boss, dt);
+    else {
+      if (this.home || this.follow) this.settle(1 - Math.exp(-4 * dt), dt);
+      this.controls.update();
+    }
     // Outer walls between you and the office are cut down, like a doll's house.
     const eye = this.camera.position.clone().sub(this.controls.target).normalize();
     for (const [side, x, z] of [['n', 0, -1], ['s', 0, 1], ['w', -1, 0], ['e', 1, 0]]) {
-      const facing = eye.x * x + eye.z * z > 0.05;
+      const facing = !this.walking && eye.x * x + eye.z * z > 0.05;
       this.sides[side].tall.visible = !facing;
       this.sides[side].low.visible = facing;
     }
 
-    const busy = new Set();
+    const busy = new Set([doing?.spot?.id]);
     const working = new Set();
     const bots = [...sim.bots.values()];
     for (const bot of bots) {
@@ -503,7 +570,7 @@ export class World {
       root.rotation.y += Math.atan2(Math.sin(facing - root.rotation.y), Math.cos(facing - root.rotation.y)) * Math.min(1, dt * 10);
       // Look at the boss when talked to, or at the colleague standing there.
       const guest = !walking && bots.find((o) => o !== bot && o.act === 'errand' && !o.path.length && o.step?.to.person === bot.id);
-      const eyes = walking ? null : bot.attending ? this.camera.position : guest || null;
+      const eyes = walking ? null : bot.attending ? (this.walking ? boss : this.camera.position) : guest || (boss.out && Math.hypot(boss.x - bot.x, boss.z - bot.z) < 2.2 && !bot.busy ? boss : null);
       let lookAt = 0;
       if (eyes) {
         const yaw = Math.atan2(eyes.x - bot.x, eyes.z - bot.z) - bot.ry;
@@ -511,7 +578,8 @@ export class World {
       }
       r.robot.animate(t, dt, { mood, walked: bot.walked, talking: !!bot.say && !walking, prop: propOf(bot, walking), ...foodOf(bot, walking, mood, r, sim), lookAt, move: mood === 'dance' ? danceOf(bot, sim.now) : null });
     }
-    for (const fn of this.moving) fn({ busy, working, bots, t, dt, served: sim.served });
+    for (const fn of this.moving) fn({ busy, working, bots: boss.out ? [...bots, boss] : bots, boss, t, dt });
+    if (this.frames % 2) this.renderer.shadowMap.needsUpdate = true;
     if (this.mayDraw(talking)) this.renderer.render(this.scene, this.camera);
     this.label();
   }
@@ -523,7 +591,7 @@ export class World {
     this.tags.classList.toggle('far', far);
     const p = new THREE.Vector3();
     const seen = [];
-    for (const [id, r] of this.robots) {
+    for (const [id, r] of [['boss', this.you], ...this.robots]) {
       const d = this.describe(id);
       const text = `${d.name}|${d.line}|${d.state}|${d.bubble}|${id === this.selected}|${far}`;
       if (text !== r.shown) { // touch the page only when something changed
@@ -535,17 +603,17 @@ export class World {
         bubble.hidden = !d.bubble;
         r.tag.dataset.state = d.state;
         r.tag.classList.toggle('selected', id === this.selected);
-        r.tag.setAttribute('aria-label', `${d.name}, ${d.line}. Open chat`);
+        r.tag.setAttribute('aria-label', `${d.name}, ${d.line}${id === 'boss' ? '' : '. Open chat'}`);
         [r.w, r.h] = [Math.max(r.tag.offsetWidth, bubble.offsetWidth), r.tag.offsetHeight + (d.bubble ? bubble.offsetHeight + 7 : 0)]; // the speech bubble hangs above the tag
       }
       p.copy(r.robot.root.position);
       p.y = r.robot.body.position.y + (this.people ? 0.84 : 1.02);
       p.project(this.camera);
-      const visible = p.z < 1 && Math.abs(p.x) < 1.1 && Math.abs(p.y) < 1.1;
+      const visible = p.z < 1 && Math.abs(p.x) < 1.1 && Math.abs(p.y) < 1.1 && !(this.walking && (r === this.you || r.robot.root.position.distanceTo(this.you.robot.root.position) > 9));
       r.tag.style.visibility = visible ? 'visible' : 'hidden';
       if (!visible) continue;
       r.tag.style.zIndex = id === this.selected || d.bubble ? 9999 : Math.round((1 - p.z) * 1e5) % 9000;
-      seen.push({ r, x: ((p.x + 1) / 2) * w, y: ((1 - p.y) / 2) * h });
+      seen.push({ r, x: ((p.x + 1) / 2) * w, y: Math.max(((1 - p.y) / 2) * h, this.walking ? r.h + 92 : -Infinity) }); // whoever you stand in front of would have the tag above the window
     }
     // Names never cover each other: whoever stands further back gets a higher tag.
     const placed = [];

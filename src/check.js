@@ -68,6 +68,17 @@ export async function check({ page, files, browser }) {
       if (!/teal/.test(await files.read(`Attachments/${name.trim()}`))) throw new Error('The team cannot read it.');
       return name.trim();
     },
+    'you can walk through the office': async () => {
+      const text = (sel) => `document.querySelector("${sel}").innerText`;
+      const key = (type, code) => page.executeJavaScript(`void document.body.dispatchEvent(new KeyboardEvent('${type}', { code: '${code}', bubbles: true }))`, true);
+      await page.executeJavaScript('document.querySelector("#walk").click()', true);
+      await see(`/Your office/.test(${text('#hud .place')}) && /Get up/.test(${text('#hud .offers')})`, 'The chair');
+      await key('keydown', 'KeyW');
+      await see(`!/Get up/.test(${text('#hud .offers')})`, 'The first step');
+      await key('keyup', 'KeyW');
+      await page.executeJavaScript('document.querySelector("#walk").click()', true);
+      await see('document.querySelector("#hud").hidden && !document.body.classList.contains("walking")', 'The whole office');
+    },
     'the food that was asked for is on its way': async () => {
       await page.executeJavaScript('[...document.querySelectorAll("#dock button")].find((b) => /Back to everyone/.test(b.textContent))?.click()', true);
       await page.executeJavaScript(`(() => { const t = document.querySelector('#command textarea'); t.value = 'Bring me a burger and a cola'; t.form.requestSubmit(); })()`, true);

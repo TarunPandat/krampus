@@ -43,6 +43,7 @@ The app opens in demo mode with a full office, so you can look around before con
 
 - **Talk to everyone.** Type or speak in the bar at the bottom: "Plan our product launch and write the emails". Work is divided up and lands on the board.
 - **Talk to one person.** Click anyone. Drag the edge to make the chat wider, or open it in the full window. Ask what they are working on, why, and who gave it to them. Tell them to bring you a coffee, go to HR, ask a colleague something or take a new task from their manager. They get up and do it.
+- **Be the boss in person.** Press Walk around, or click yourself, and walk through the office like in a 3D game: W A S D to walk, the mouse to look, Shift to run, E to use what is in front of you. Get a coffee or a burger and have it, sit down anywhere, water the plants, print a page, play table tennis against a colleague or the game on the arcade machine, dance, go out into the garden. Press E in front of somebody to talk to them. V looks through your own eyes and Esc takes you back.
 - **Let them run it.** Write down what the company should reach, under Company, How it runs. When the board is empty the team looks at the goals and gives itself the next work. HR and managers hire on their own. Krampus also counts who has too much to do and who has had nothing for a day, and HR then moves work, hires, or lets people go, two at most at a time. You can bring everyone back, tick *Always keep them* for the ones you need, type `/staff` to have it checked now, or switch it off under Company. Everyday questions are settled inside the team. You set how many people and how many tasks a day are allowed, and you can switch it all off.
 - **Decide what is critical.** Paying, deleting for good, sending or publishing in your name, and changing the system come to you first. Say yes, say no, or ask why.
 - **Give them tools.** They have their own browser and folder, and can write code and run commands. Ask to see something they made and it opens on your screen. If you allow it they also see your screen and use other apps. Every tool has a rule: ask when it is critical, ask every time, never ask, or not allowed. On Linux, using other apps needs `xdotool` and an X11 session.
@@ -53,6 +54,8 @@ The app opens in demo mode with a full office, so you can look around before con
 - **Teach them.** Put policies, documents, spreadsheets, pictures, audio and video in the Library. Agents follow the policies in everything they do and look up the rest. A document can be for everyone, one department or one person.
 - **Watch the cost.** See tokens and estimated dollars by model and by person, and set a monthly limit. Change the model, and how hard everyone thinks, at the top of the window at any time.
 - **Make it yours.** People or robots, five colour themes, your own accent colour, text size, and daylight, evening or night in the office.
+
+![Walking through the office yourself](docs/walk.jpg)
 
 ![Talking to one person, who needs a yes before paying](docs/chat.png)
 
@@ -186,6 +189,7 @@ No build step: the window loads plain ES modules.
 | `src/mcp.js`, `src/skills.js` | Connected services and skills |
 | `app/plan.js`, `app/planner.js` | Floor plans, and the editor for them |
 | `app/sim.js` | What everyone does all day: walking, breaks, errands |
+| `app/boss.js`, `app/walk.js`, `app/arcade.js` | You in the office: what you can do there, the keys and the mouse, the arcade game |
 | `app/world.js`, `app/furniture.js`, `app/human.js`, `app/robot.js` | The 3D office |
 | `app/app.js` | Panels, chat, tasks, and how the team runs itself |
 | `app/chats.js`, `app/threads.js`, `app/changes.js`, `app/diff.js` | The list of chats and projects, and the code changes |

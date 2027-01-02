@@ -777,7 +777,7 @@ app.whenReady().then(async () => {
   protocol.handle('app', serve);
   session.defaultSession.setPermissionRequestHandler((wc, permission, allow, details) => {
     const ours = details.requestingUrl.startsWith(`${ORIGIN}/`);
-    allow(ours && (['notifications', 'clipboard-sanitized-write'].includes(permission) || (permission === 'media' && !details.mediaTypes?.includes('video'))));
+    allow(ours && (['notifications', 'clipboard-sanitized-write', 'pointerLock'].includes(permission) || (permission === 'media' && !details.mediaTypes?.includes('video'))));
   });
   for (const [name, fn] of Object.entries(handlers)) {
     ipcMain.handle(name, async (e, data) => {

@@ -80,6 +80,7 @@ export class Sim {
       if (!desk) { this.bots.delete(bot.id); continue; } // deskProblems keeps this from happening
       Object.assign(bot, { desk, spot: desk, x: desk.x, z: desk.z, ry: desk.ry, path: [], act: 'desk', step: null, cups: 0, until: this.now + this.between([4, 14]) });
     }
+    this.boss?.moveIn();
   }
 
   /** The robot walks out of the front door, then onLeft(id) fires. */
@@ -95,13 +96,13 @@ export class Sim {
   /**
    * Sends someone somewhere, even in the middle of work: their thinking carries on while they walk.
    * Each step: { to, label, say?, secs?, prop?, mood?, moves?, together?, onArrive?, wait?, lost? }
-   * to is { person: id } | { room: id } | { boss: true } | { kind: 'coffee' } | { here: true }, a free place close by.
+   * to is { person: id } | { room: id } | { boss: true } | { kind: 'coffee' } | { spot } | { here: true }, a free place close by.
    * wait() keeps them there while true, up to 45 seconds. lost() is called when there is no way to get there.
    */
   errand(id, ...steps) { this.bots.get(id)?.errands.push(...steps); }
 
   free(kind) {
-    const taken = new Set([...this.bots.values()].map((b) => b.spot?.id));
+    const taken = new Set([...this.bots.values()].map((b) => b.spot?.id).concat(this.boss?.doing?.spot?.id));
     return this.layout.spots.filter((s) => s.kind === kind && !taken.has(s.id));
   }
 
@@ -129,7 +130,8 @@ export class Sim {
       const inside = at && layout.rooms.find((r) => at.x > r.x && at.x < r.x + r.w && at.z > r.z && at.z < r.z + r.d);
       return at && { ...at, place: inside?.title ?? 'Corridor' };
     };
-    if (to.boss) return this.free('boss')[0] ?? beside(layout.entrance);
+    if (to.boss) return (this.boss?.out ? beside(this.boss) : this.free('boss')[0]) ?? beside(layout.entrance);
+    if (to.spot) return to.spot;
     if (to.kind) return this.free(to.kind)[0];
     if (to.here) return beside(bot);
     if (to.room) {
@@ -256,7 +258,7 @@ export class Sim {
 
     if (order?.kind === 'boss') {
       if (bot.act === 'boss') return;
-      const place = this.free('boss')[0];
+      const place = this.boss?.out ? this.reach({ boss: true }, bot) : this.free('boss')[0];
       if (place) return this.go(bot, 'boss', place);
     }
     if (order?.kind === 'work') {
@@ -315,6 +317,7 @@ export class Sim {
         }
       }
     }
+    this.boss?.tick(dt);
   }
 
   walk(bot, dt) {
@@ -347,6 +350,7 @@ export class Sim {
 
   /** Puts food in front of somebody, or of the boss. It is eaten after a while. */
   serve(to, foods) {
+    if (to === 'boss' && this.boss?.out) { Object.assign(this.boss, { hand: foods, chew: 0 }); return; } // you are up and about: into your hands
     const old = this.served.get(to) ?? [];
     const all = [...old, ...foods].slice(-4);
     this.served.set(to, all);
@@ -364,6 +368,7 @@ export class Sim {
     if (bot.act === 'errand') return { doing: bot.step.label, place };
     if (bot.busy) return { doing: walking ? 'Heading back to their desk' : 'Working', place };
     const visiting = walking ? place : `${nameOf(bot.partner)}'s desk`;
+    if (bot.act === 'boss' && this.boss?.out) return { doing: walking ? 'Coming to you' : 'With you', place };
     if (bot.act === 'boss') return { doing: walking ? 'Coming to your office' : 'In your office', place };
     if (bot.act === 'collect') return { doing: `Collecting work from ${nameOf(bot.partner)}`, place: visiting };
     if (bot.act === 'sink') return { doing: 'Washing hands', place };

@@ -324,6 +324,24 @@ export class Figure {
         strike(p, move);
         look = 'happy';
         break;
+      case 'touch': // reaches out to something
+        p.aR = -1.35;
+        p.eR = -0.15;
+        p.lean = 0.1;
+        p.hx = 0.12;
+        break;
+      case 'read':
+        p.hx = 0.42;
+        break;
+      case 'bite': // eats what they hold in both hands, see below
+        look = 'happy';
+        break;
+      case 'jump':
+        p.lL = -0.55; p.lR = 0.2;
+        p.kL = 0.9; p.kR = 0.7;
+        p.aL = p.aR = -0.5;
+        p.zL = p.zR = 0.55;
+        break;
       case 'cheer':
         p.aL = p.aR = -2.9 + Math.sin(s * 12) * 0.2;
         p.zL = p.zR = 0.35;
@@ -332,8 +350,13 @@ export class Figure {
       default:
         p.hy += Math.sin(s * 0.5) * 0.25;
     }
-    if (['tray', 'dish', 'folder', 'paper'].includes(prop)) { p.aL = p.aR = -0.9; p.eL = p.eR = -0.6; }
-    if ((prop === 'mug' || prop === 'cup') && mood !== 'drink') { p.aR = -0.55; p.eR = -1.05; }
+    if (['tray', 'dish', 'folder', 'paper'].includes(prop)) {
+      const up = ['bite', 'eat'].includes(mood) ? Math.max(0, Math.sin(s * 1.6)) : 0;
+      p.aL = p.aR = -0.9 - up * 0.45;
+      p.eL = p.eR = -0.6 - up * 0.75;
+      p.hx += up * 0.2;
+    }
+    if ((prop === 'mug' || prop === 'cup') && !['drink', 'eat'].includes(mood)) { p.aR = -0.55; p.eR = -1.05; }
     if (talking) {
       look = Math.sin(s * 14) > 0 ? 'talk' : 'calm';
       if (mood !== 'type' && mood !== 'dance') { p.aL += Math.sin(s * 3) * 0.2 - 0.3; p.eL -= 0.5; }

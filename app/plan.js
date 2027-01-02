@@ -96,7 +96,7 @@ const inside = (a, b) => a.x >= b.x && a.z >= b.z && a.x + a.w <= b.x + b.w && a
 const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.z < b.z + b.d && b.z < a.z + a.d;
 
 /** Turns a point given relative to something at (x, z) facing ry into a floor position. */
-const local = (o, a, b) => ({ x: o.x + a * Math.cos(o.ry) + b * Math.sin(o.ry), z: o.z - a * Math.sin(o.ry) + b * Math.cos(o.ry) });
+export const local = (o, a, b) => ({ x: o.x + a * Math.cos(o.ry) + b * Math.sin(o.ry), z: o.z - a * Math.sin(o.ry) + b * Math.cos(o.ry) });
 
 // ---------- furnishing ----------
 const SEAT = 0.24; // small enough that the floor around a seat always stays walkable
@@ -443,15 +443,15 @@ export function buildLayout(plan) {
     findPath: (a, b) => findPath(cols, rows, blocked, a, b),
     /** The nearest place to stand by a point, not on top of it. */
     near(p, avoid = []) {
-      let best = null;
+      const places = [];
       for (let c = 0; c < blocked.length; c++) {
         if (blocked[c]) continue;
         const q = { x: ((c % cols) + 0.5) * STEP, z: (Math.floor(c / cols) + 0.5) * STEP };
         const far = Math.hypot(q.x - p.x, q.z - p.z);
-        if (far < 0.7 || (best && far >= best.far) || avoid.some((o) => Math.hypot(o.x - q.x, o.z - q.z) < 0.6)) continue;
-        if (findPath(cols, rows, blocked, entrance, q).length) best = { ...q, far, ry: Math.atan2(p.x - q.x, p.z - q.z) };
+        if (far >= 0.7 && !avoid.some((o) => Math.hypot(o.x - q.x, o.z - q.z) < 0.6)) places.push({ q, far });
       }
-      return best && { x: best.x, z: best.z, ry: best.ry };
+      const best = places.sort((a, b) => a.far - b.far).find(({ q }) => findPath(cols, rows, blocked, entrance, q).length)?.q;
+      return best ? { ...best, ry: Math.atan2(p.x - best.x, p.z - best.z) } : null;
     },
   };
 }

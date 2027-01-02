@@ -1,7 +1,6 @@
 // Everything that stands in the office. Each builder draws one piece at the origin with its front towards +z.
 import * as THREE from 'three';
 import { ball, capsule, glow, hash, mesh, once, paint, rounded, tube } from './robot.js';
-import { Human } from './human.js';
 import { gloss, glass, metal, screen, tint, wood } from './materials.js';
 
 const DARK = '#2a313a';
@@ -116,7 +115,7 @@ export const build = {
     mesh(rounded(0.62, 0.7, 0.03, 0.012), metal('#e8f1f4', 0.05), 0, 1.36, -0.22, g);
     mesh(tube(0.03, 0.03, 0.12), gloss('#7fc8a9'), 0.29, 0.81, -0.08, g);
   },
-  bossdesk(g, { boss }, { live, loose }) {
+  bossdesk(g) {
     mesh(rounded(2.8, 0.07, 1, 0.02), wood.walnut(), 0, 0.76, 0, g);
     mesh(rounded(2.5, 0.6, 0.05, 0.015), wood.walnut(), 0, 0.42, 0.38, g);
     for (const x of [-1.15, 1.15]) mesh(rounded(0.42, 0.72, 0.84, 0.02), wood.walnut(), x, 0.36, 0, g);
@@ -133,10 +132,6 @@ export const build = {
     for (const x of [-0.36, 0.36]) mesh(rounded(0.09, 0.08, 0.46, 0.03), paint('#5b3a28', 0.5), x, 0.6, -1.12, g);
     mesh(tube(0.05, 0.05, 0.3), steel(), 0, 0.18, -1.12, g);
     mesh(tube(0.3, 0.34, 0.04), steel(), 0, 0.03, -1.12, g);
-    const you = new Human({ name: 'You', color: '#8f2f33', role: 'Boss', ...boss });
-    you.root.position.set(0, 0.03, -1.06);
-    loose(you.root);
-    live(({ t, dt, served }) => { const food = served?.get('boss') ?? null; you.animate(t, dt, { mood: food ? 'eat' : 'sit', food, place: 'boss' }); });
   },
   shelf(g) {
     mesh(rounded(1.6, 1.8, 0.03, 0.01), wood.walnut(), 0, 0.9, -0.18, g);
@@ -202,10 +197,12 @@ export const build = {
     mesh(tube(0.14, 0.16, 0.035), paint('#20262d', 0.4), 0, 0.765, 0, g);
     for (let x = -f.w / 2 + 0.6, i = 0; x < f.w / 2 - 0.3; x += 0.9, i++) mesh(rounded(0.21, 0.01, 0.29, 0.003), paint('#fbfbf8', 0.95), x, 0.752, i % 2 ? 0.34 : -0.34, g).rotation.y = i * 0.4;
   },
-  screen(g) {
+  screen(g, f, { live, loose }) {
     mesh(rounded(1.9, 1.08, 0.06, 0.02), paint('#1a2028', 0.4), 0, 1.45, 0, g);
     const m = mesh(once('wallscreen', () => new THREE.PlaneGeometry(1.78, 0.98)), screen(2), 0, 1.45, 0.032, g);
     m.castShadow = false;
+    loose(m);
+    live(({ boss }) => (m.material = screen([2, 1, 0, 3][(boss.touched.get(`touch${f.x},${f.z}`) ?? 0) % 4]))); // the next picture each time you touch it
   },
   cooler(g) {
     mesh(rounded(0.36, 0.92, 0.36, 0.04), paint('#f4f6f6', 0.4), 0, 0.46, 0, g);
