@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const calls = [
-  'load', 'save', 'connect', 'disconnect', 'signIn', 'cancelSignIn', 'models', 'configure', 'usage', 'job', 'stop', 'answer', 'running', 'stopProgram', 'openPort',
+  'load', 'save', 'connect', 'disconnect', 'signIn', 'cancelSignIn', 'models', 'configure', 'usage', 'job', 'stop', 'answer', 'warm', 'closeThread', 'projects', 'openProject', 'closeProject', 'pastChat', 'git', 'running', 'stopProgram', 'openPort',
   'setRules', 'shareFolder', 'changeFolder', 'allow', 'showBrowser', 'addService', 'openService', 'changeService', 'dropService', 'loginService', 'claudeServices', 'changeClaudeService',
   'findSkills', 'pickSkills', 'addSkill', 'writeSkill', 'changeSkill', 'dropSkill', 'readSkill', 'installSkill', 'claudeSkills', 'attach',
   'learn', 'changeDoc', 'forget', 'readDoc', 'reveal', 'microphone',

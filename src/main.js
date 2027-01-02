@@ -4,12 +4,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { EFFORTS, PROVIDERS, checkBaseURL, explain, listModels, Stopped } from './ai.js';
+import { EFFORTS, PROVIDERS, checkBaseURL, explain, listModels, Stopped, useTool } from './ai.js';
 import * as brain from './brain.js';
 import { Browser } from './browser.js';
-import { askService, claudeServices, steady } from './claudecode.js';
+import { claudesChat, claudesChats } from './chats.js';
+import { askService, claudeServices, plainName, steady } from './claudecode.js';
+import { codexChat, codexChats } from './codex.js';
 import * as demo from './demo.js';
-import { equipment, hands } from './hands.js';
+import * as git from './git.js';
+import { equipment, hands, wants } from './hands.js';
 import { Library } from './library.js';
 import { BACK, Connections, PRESETS, concerns, throughClaude, words } from './mcp.js';
 import { Gate, KINDS, RULES } from './rules.js';
@@ -17,6 +20,7 @@ import * as screen from './screen.js';
 import { endAll, programCount, programs, shellPath, stopProgram, watch } from './shell.js';
 import { Renewing, chatGPT, claudeConsole, openRouter } from './signin.js';
 import { Skills, parseInstall } from './skills.js';
+import { Threads } from './threads.js';
 import { Usage } from './usage.js';
 import { Workspace, inside } from './workspace.js';
 
@@ -54,7 +58,7 @@ function writeJSON(name, data) {
 }
 
 // { links: { [provider]: { secret, signedIn, baseURL, model, list, off } }, main, backup, limit, boss, speak, language, look, host,
-//   rules, words, folders: [{ path, write }], services: [{ id, name, url | command and args, on, mode, rules, scopeOf, preset, family, scope }] }
+//   rules, words, folders: [{ path, write }], projects: [folder], services: [{ id, name, url | command and args, on, mode, rules, scopeOf, preset, family, scope }] }
 let config;
 let library;
 let usage;
@@ -62,6 +66,7 @@ let files;
 let skills;
 let services;
 let browser;
+const threads = new Threads();
 let main; // the office window
 const CHOICES = ['main', 'backup', 'effort', 'limit', 'boss', 'speak', 'language', 'look', 'auto', 'hiring', 'maxPeople', 'maxTasks', 'fromClaude', 'staffing']; // what the page may set
 const saveConfig = () => writeJSON('config.json', config);
@@ -129,7 +134,7 @@ function linksFor(who = 'auto') {
 
 /** What agents may use outside the office, for the settings page. */
 const outside = () => ({
-  rules: rules(), words: config.words, folders: config.folders, back: BACK, services: services.describe(), claudes: claudesServices().map((s) => ({ ...s, rule: ruleOfClaudes(s) })), skills: skills.index,
+  rules: rules(), words: config.words, folders: config.folders, projects: config.projects, back: BACK, services: services.describe(), claudes: claudesServices().map((s) => ({ ...s, rule: ruleOfClaudes(s) })), skills: skills.index,
   presets: PRESETS.map(({ id, name, does, client, token, help, how, family, command, args }) => ({ id, name, does, client, token, help, how, at: command && [command, ...args].join(' '), ready: !!family && !!clientOf(family) })),
   system: { screen: screen.allowed('screen'), control: screen.allowed('control') },
 });
@@ -201,7 +206,7 @@ function place(id) {
 function connected(p, list, extra = {}) {
   const saved = (config.links[p.id] = { ...config.links[p.id], off: undefined, list, ...extra });
   const best = (re) => list.map((m) => m.id).filter((id) => re.test(id)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
-  if (!saved.model && p.id === 'chatgpt') saved.model = list[0]?.id;
+  if (!saved.model && ['chatgpt', 'codex'].includes(p.id)) saved.model = list[0]?.id;
   if (!saved.model && p.id === 'openrouter') saved.model = best(/^anthropic\/claude-opus-[\d.]+$/);
   const placed = place(p.id);
   saveConfig();
@@ -276,14 +281,96 @@ function outsideFor(kind, me, { call, signal, links, asked, said, job }) {
   const ask = (s, request, may) => askService(claudeLink(), {
     service: s, others: config.claudeServices.map((x) => x.name).filter((n) => n !== s.name), request, signal, onUsage: (u) => usage.add(u, me.name), onLimits: (from, limits) => { usage.limits[from] = limits; },
   }, may);
+  const outside = (link) => equipment({
+    claudes: link?.id === 'claudecode' ? [] : theirs, files, words: config.words, skills: known, canBrowse: rules().browse !== 'never', canSee: rules().look !== 'never', more: link?.id === 'claudecode' ? 0 : claudes().filter((s) => !s.byHand).length,
+    services: config.services.filter(mine).filter((s) => services.live.get(s.id)?.state === 'on').map((s) => ({ name: s.name, scope: s.scopeOf })),
+  });
   return {
+    gate, outside,
     tools: all ? [] : [...hands({ me, files, gate, rules, signal, browser, screen, connections: services, skills: known, readSkill, school }), ...(theirs.length ? [throughClaude(theirs, gate, ruleOfClaudes, ask)] : [])],
-    equipment: equipment({
-      claudes: theirs, files, words: config.words, skills: known, canBrowse: rules().browse !== 'never', canSee: rules().look !== 'never', more: claudes().filter((s) => !s.byHand).length,
-      services: config.services.filter(mine).filter((s) => services.live.get(s.id)?.state === 'on').map((s) => ({ name: s.name, scope: s.scopeOf })),
-    }),
+    equipment: outside(),
   };
 }
+
+// ---------- Claude Code and Codex that stay open ----------
+/** Where somebody works: the office's own folder, or a project the boss opened. */
+function placeOf(folder) {
+  if (!folder || folder === files.root) { mkdirSync(files.root, { recursive: true }); return files.root; }
+  if (!config.projects.includes(folder)) throw new Error('That project is closed. Open it again under Chats.');
+  if (!existsSync(folder)) throw new Error(`The folder ${folder} is not there any more.`);
+  return folder;
+}
+const OWN_TOOLS = { run: ['Bash', 'PowerShell'], change: ['Edit', 'Write', 'NotebookEdit'], browse: ['WebFetch', 'WebSearch'] };
+const LOOK_TWICE = ['send', 'reply', 'forward', 'post', 'publish', 'share', 'invite', 'delete', 'remove', 'trash', 'pay', 'purchase', 'transfer', 'refund', 'revoke'].flatMap((w) => [w, w[0].toUpperCase() + w.slice(1)]).map((w) => `mcp__*${w}*`);
+/** The boss's rules in Claude Code's words: what it asks about, and what it never does. Everything else its own auto mode judges. */
+function startOf(folder) {
+  const now = rules();
+  const by = (rule) => Object.entries(OWN_TOOLS).flatMap(([kind, names]) => (now[kind] === rule ? names : []));
+  const all = (p) => `/${p.replaceAll('\\', '/').replace(/^([a-z]):/i, (_m, drive) => `/${drive.toLowerCase()}`)}`; // a whole path, as its rules want it
+  const own = all(app.getPath('userData'));
+  const shared = config.folders.filter((f) => f.path !== folder && existsSync(f.path));
+  return {
+    folder, dirs: [...new Set([files.root, ...shared.map((f) => f.path)])].filter((p) => p !== folder), alone: !config.fromClaude,
+    rules: {
+      ask: [...by('ask'), ...LOOK_TWICE, ...claudesServices().filter((s) => ruleOfClaudes(s) === 'ask').map((s) => `mcp__${plainName(s.name)}`)],
+      deny: [
+        ...by('never'), ...shared.filter((f) => !f.write).map((f) => `Edit(${all(f.path)}/**)`),
+        ...['~/.ssh', '~/.gnupg', '~/.aws', '~/Library/Keychains', `${own}/claude`, `${own}/library`].flatMap((p) => [`Read(${p}/**)`, `Edit(${p}/**)`]), `Read(${own}/*.json)`, `Edit(${own}/**)`,
+      ],
+    },
+    without: claudesServices().filter((s) => ruleOfClaudes(s) === 'never').map((s) => s.name),
+  };
+}
+/** Answers a Claude Code or Codex that asks whether it may do something with a tool of its own. */
+async function may({ tool_name: tool, input = {} }, { gate, program, folder, signal }) {
+  const { kind, server, files: named = [], ...request } = wants(tool, input, folder);
+  const service = kind === 'service' && claudesServices().find((s) => plainName(s.name) === server);
+  const rule = () => {
+    const now = kind === 'service' ? (service ? ruleOfClaudes(service) : 'auto') : rules()[kind];
+    return now === 'auto' && program.auto && kind !== 'service' ? 'ask' : now; // it has judged by itself already, and was not sure
+  };
+  try {
+    const office = kind === 'change' && (await Promise.all(named.map((f) => files.resolve(f, { write: true }).then((r) => r.place.own, () => false)))).every(Boolean);
+    if (!office) await gate.pass(rule, request, () => {});
+    return { text: JSON.stringify({ behavior: 'allow', updatedInput: input }) };
+  } catch (err) {
+    signal.throwIfAborted();
+    return { text: JSON.stringify({ behavior: 'deny', message: err.message }) };
+  }
+}
+/**
+ * Lets somebody think in a program that stays open for this chat, and goes on where it was. A task gets one for itself, which ends with it.
+ * thread: { id, folder, session, app, fork }, as the page keeps it.
+ */
+function ownOf({ id, thread, folder, gate, outside }) {
+  const own = async (link, io, { system, tools, facts }, message) => {
+    const at = placeOf(folder);
+    const start = { ...startOf(at), system, tools, keep: !!thread, ...(thread?.session && thread.app === link.id && { resume: String(thread.session), fork: !!thread.fork }) };
+    const use = (program) => (name, input) => (name === 'may' ? may(input, { gate, program, folder: at, signal: io.signal }) : useTool(tools, name, input, io.onStep));
+    try { return await threads.ask(thread?.id ?? id, link, start, { ...message, facts: [...facts, ...message.facts], boss: config.boss }, { ...io, use }); } finally { if (!thread) await threads.close(id); }
+  };
+  return Object.assign(own, { outside, root: files.root });
+}
+/** Adds a folder to what the team may work in. Opening code can run it, so somebody has to vouch for it: Claude Code's owner did already, or the boss does now. */
+async function openProject(folder, trusted) {
+  folder = realpathSync(folder);
+  if (folder === files.root || config.projects.includes(folder)) return folder;
+  if ([os.homedir(), path.parse(folder).root].includes(folder) || inside(realpathSync(app.getPath('userData')), folder)) throw new Error('Choose the folder of one project, not your whole computer.');
+  if (!trusted) {
+    const { response } = await dialog.showMessageBox(main, {
+      type: 'question', buttons: ['Open', 'Cancel'], defaultId: 0, cancelId: 1, message: `Open ${path.basename(folder)}?`,
+      detail: `${folder}\n\nYour team can then read and change what is in it, and run its commands. Open only projects you trust.`,
+    });
+    if (response) return null;
+  }
+  config.projects.push(folder);
+  saveConfig();
+  return folder;
+}
+const known = async () => {
+  const [claude, codex] = await Promise.all([claudeLink() ? claudesChats() : [], linkFor('codex') ? codexChats(linkFor('codex')).catch(() => []) : []]);
+  return [...claude.map((c) => ({ ...c, app: 'claudecode' })), ...codex.map((c) => ({ ...c, app: 'codex' }))].sort((a, b) => b.at - a.at);
+};
 
 const about = () => ({ library: library.index, usage: usage.summary() });
 
@@ -394,8 +481,10 @@ const handlers = {
       });
       if (links.length) await services.ready();
       const said = [data.asked, ...(data.history ?? []).filter((m) => m.role === 'user' && !m.content.startsWith('<event>')).map((m) => m.content)].filter(Boolean).join('\n');
+      const { gate, outside, ...equipped } = links.length ? outsideFor(kind, me, { call, signal, links, asked: data.asked, said, job }) : {};
       const all = {
-        ...data, attached: links.length ? await Promise.all((data.attached ?? []).map(opened)) : [], boss: config.boss, signal, ...(links.length && outsideFor(kind, me, { call, signal, links, asked: data.asked, said, job })),
+        ...data, attached: links.length ? await Promise.all((data.attached ?? []).map(opened)) : [], boss: config.boss, signal, ...equipped,
+        own: gate && ((kind === 'chat' && data.thread) || kind === 'work') ? ownOf({ id, thread: kind === 'chat' ? data.thread : null, folder: kind === 'chat' ? data.thread.folder : data.task.folder, gate, outside }) : undefined,
         know: links.length ? { ...await library.brief(about, me), skills: kind === 'work' && config.fromClaude ? skills.fitting(about, [], 6) : [] } : null,
         search: (query) => library.search(query, me),
         call, // asks the office, on the page, to do something. Resolves with what came of it
@@ -414,12 +503,56 @@ const handlers = {
       return await (links.length ? brain[kind](links, all) : demo[kind](all));
     } catch (err) {
       const { message, stopped, link } = explain(err, name);
-      return job.over ? { error: job.over } : { error: message, stopped, link };
+      const session = data.thread && threads.session(data.thread.id); // what it heard before it stopped, it knows
+      return { ...(job.over ? { error: job.over } : { error: message, stopped, link }), ...session };
     } finally {
       jobs.delete(id);
     }
   },
   stop: ({ id }) => jobs.get(id)?.abort.abort(),
+  /** Gets somebody's Claude Code or Codex going before anything is said, which costs nothing. Resolves with the commands it has. */
+  async warm({ thread, brain: who, effort, ...data }) {
+    const [link] = linksFor(who).map((l) => ({ ...l, effort: [effort, config.effort].find((x) => EFFORTS.includes(x)) }));
+    if (!link?.folder || usage.over(config.limit)) return {};
+    const me = { name: data.me.name, dept: data.me.dept };
+    const { tools } = outsideFor('chat', me, { call() {}, signal: new AbortController().signal, links: [link], asked: '', said: '', job: { skills: new Set() } });
+    const { system, tools: offered } = brain.nativeChat(link, { ...data, boss: config.boss, tools, know: await library.brief('', me), search() {}, call() {}, root: files.root });
+    const { program } = await threads.ready(thread.id, link, { ...startOf(placeOf(thread.folder)), system, tools: offered, keep: true, ...(thread.session && thread.app === link.id && { resume: String(thread.session), fork: !!thread.fork }) });
+    await Promise.race([program.ready, new Promise((done) => { setTimeout(done, 30_000); })]);
+    return { commands: program.commands };
+  },
+  closeThread({ id }) { threads.close(id); },
+
+  // ---------- projects, their chats and their changes ----------
+  /** What is open here, and the projects and chats of Claude Code and Codex. */
+  async projects() { return { root: files.root, open: config.projects.filter((p) => existsSync(p)), chats: await known() }; },
+  async openProject({ folder }) {
+    if (folder) return { folder: await openProject(folder, (await known()).some((c) => c.folder === folder && c.trusted)) };
+    const { filePaths } = await dialog.showOpenDialog(main, { title: 'Open a project', buttonLabel: 'Open', properties: ['openDirectory', 'createDirectory'] });
+    return { folder: filePaths[0] ? await openProject(filePaths[0]) : null };
+  },
+  closeProject({ folder }) { config.projects = config.projects.filter((p) => p !== folder); saveConfig(); },
+  /** A chat from there, to go on with here. fork: somebody may be in it right now, so it goes on as a copy. */
+  async pastChat({ app: from, id }) {
+    const chat = (await known()).find((c) => c.app === from && c.id === id);
+    if (!chat) throw new Error('That chat is not there any more.');
+    return { ...chat, fork: Date.now() - chat.at < 10 * 60_000, lines: from === 'codex' ? await codexChat(linkFor('codex'), id) : await claudesChat(id) };
+  },
+  /** What changed in a project, and what the boss does with it. Each answers with how it is afterwards. */
+  async git({ folder, act, file, whole, files: chosen, message, branch, make }) {
+    const at = placeOf(folder);
+    if (at === files.root && act !== 'init' && !existsSync(path.join(at, '.git'))) return { status: null }; // or it could be about your whole home folder
+    switch (act) {
+      case 'diff': return { diff: await git.diff(at, String(file), !!whole) };
+      case 'branches': return { branches: await git.branches(at) };
+      case 'commit': return { commit: await git.commit(at, { files: chosen.map(String), message: String(message) }), status: await git.status(at) };
+      case 'push': return { status: await git.push(at) };
+      case 'pull': return { status: await git.pull(at) };
+      case 'switch': return { status: await git.switchTo(at, String(branch), !!make) };
+      case 'init': return { status: await git.init(at) };
+      default: return { status: await git.status(at) };
+    }
+  },
   answer({ id, call, text, error }) {
     const waiting = jobs.get(id)?.waiting.get(call);
     if (error) waiting?.fail(new Error(error));
@@ -603,12 +736,12 @@ function openWindow() {
 app.whenReady().then(async () => {
   if (!app.isPackaged) app.dock?.setIcon(ICON); // or npm start shows the Electron icon
   mkdirSync(app.getPath('userData'), { recursive: true });
-  config = { links: {}, main: 'claude', backup: '', effort: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, fromClaude: true, staffing: true, rules: {}, words: '', folders: [], services: [], claudeServices: [], claudeRules: {}, ...readJSON('config.json', {}) };
+  config = { links: {}, main: 'claude', backup: '', effort: '', limit: {}, boss: 'Boss', speak: false, language: 'english', look: {}, auto: true, hiring: true, maxPeople: 30, maxTasks: 40, fromClaude: true, staffing: true, rules: {}, words: '', folders: [], projects: [], services: [], claudeServices: [], claudeRules: {}, ...readJSON('config.json', {}) };
   for (const s of config.services) Object.assign(s, s.command && { args: PRESETS.find((p) => p.id === s.preset)?.args ?? s.args }); // as this version starts it
   useOwnClaude();
   skills = new Skills(path.join(realpathSync(app.getPath('userData')), 'skills'), readJSON('skills.json', []), (index) => writeJSON('skills.json', index));
   const own = realpathSync(app.getPath('userData')); // rules and sign-ins live here, so agents never get in, except to read skills
-  files = new Workspace(process.env.KRAMPUS_FOLDER ?? path.join(os.homedir(), 'Krampus'), () => [...config.folders, ...[skills.root, ...(config.fromClaude ? skills.places : [])].map((p) => ({ path: p, write: false, skill: true }))], (p) => inside(own, p) && !inside(skills.root, p), path.join(own, 'earlier versions'));
+  files = new Workspace(process.env.KRAMPUS_FOLDER ?? path.join(os.homedir(), 'Krampus'), () => [...config.folders, ...config.projects.map((p) => ({ path: p, write: true })), ...[skills.root, ...(config.fromClaude ? skills.places : [])].map((p) => ({ path: p, write: false, skill: true }))], (p) => inside(own, p) && !inside(skills.root, p), path.join(own, 'earlier versions'));
   services = new Connections({ list: () => config.services, store: storeOf, version: app.getVersion(), changed: tell });
   files.shrink = shrink;
   watch.changed = () => main?.webContents.send('event', { type: 'programs', count: programCount() });
@@ -638,5 +771,5 @@ app.on('second-instance', () => {
   if (main?.isMinimized()) main.restore();
   main?.focus();
 });
-app.on('before-quit', () => { for (const job of jobs.values()) job.abort.abort(); browser?.closeAll(); services?.closeAll(); endAll(); }); // or their programs would go on without us
+app.on('before-quit', () => { for (const job of jobs.values()) job.abort.abort(); browser?.closeAll(); services?.closeAll(); threads.closeAll(); endAll(); }); // or their programs would go on without us
 app.on('window-all-closed', () => process.platform !== 'darwin' && app.quit());

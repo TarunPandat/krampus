@@ -16,6 +16,9 @@ import { lasting, runningList } from './running.js';
 import { AT_ONCE, reason, report, spare, workload } from './staffing.js';
 import { openPlanner } from './planner.js';
 import { SOUND, openLibrary, written } from './shelf.js';
+import { folderName, keepThreads, titleOf } from './threads.js';
+import { chatList } from './chats.js';
+import { changesPane } from './changes.js';
 
 const uid = () => crypto.randomUUID().slice(0, 8);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,6 +43,8 @@ for (const t of office.tasks) {
 office.team.forEach((a) => (a.since ??= Date.now()));
 let saving;
 const save = () => { clearTimeout(saving); saving = setTimeout(() => desk.save(office), 400); };
+
+const threads = keepThreads(office, uid); // the chats each person has with you
 
 const boss = () => store.settings.boss;
 const agent = (id) => office.team.find((a) => a.id === id);
@@ -137,7 +142,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const dt = Math.min(1, Math.max(0, (now - last) / 1000));
   last = now;
   for (let left = dt; left > 0; left -= 0.05) sim.tick(Math.min(left, 0.05));
-  world.update(sim, now / 1000, calm ? 1 : dt, Object.keys(drafts).length > 0);
+  if (!document.body.classList.contains('full')) world.update(sim, now / 1000, calm ? 1 : dt, Object.keys(drafts).length > 0); // the chat covers it
 })(last);
 
 // ---------- people ----------
@@ -191,10 +196,11 @@ function hire({ name, role, dept, brief, brain = 'auto', effort = '', lead = fal
 /** kept: a colleague did it, so the boss can bring them back, chat and all. */
 function letGo(id, kept = false) {
   const a = agent(id);
-  if (kept) office.left = [...(office.left ?? []), { ...a, chat: office.chats[id] ?? [] }].slice(-20);
+  if (kept) office.left = [...(office.left ?? []), { ...a, chat: office.chats[id] ?? [], threads: office.threads?.[id] }].slice(-20);
   for (const t of office.tasks.filter((x) => x.to === id && !['done', 'failed'].includes(x.status))) stopTask(t, `${a.name} left before finishing this.`);
   office.team = office.team.filter((x) => x.id !== id);
   delete office.chats[id];
+  desk.closeThread({ id: threads.forget(id) });
   called.delete(id);
   browsing.delete(id);
   sim.remove(id);
@@ -204,19 +210,20 @@ function letGo(id, kept = false) {
 }
 function bringBack(id) {
   if (sim.bots.has(id)) throw new Error('They are still on their way out. Try again in a moment.');
-  const { chat, ...was } = office.left.find((x) => x.id === id);
+  const { chat, threads: had, ...was } = office.left.find((x) => x.id === id);
   const a = hire({ ...was, lead: !!was.lead && !office.team.some((x) => x.dept === was.dept && x.lead) }, id);
   office.left = office.left.filter((x) => x.id !== id);
   office.chats[id] = chat;
+  if (had) office.threads[id] = had;
   addLine(id, 'note', `${boss()} brought you back.`);
   toast(`${a.name} is back in ${a.dept}.`);
 }
 
 // ---------- tasks ----------
 const enclosed = (files) => (files?.length ? `(Files from ${boss()}, open them with read_file: ${files.map((f) => f.path).join(', ')})` : '');
-/** by: 'boss' or an agent's id. why: the reason, in the words it was given. asked: the boss's own words that led to it. */
-function addTask({ title, brief, to, after = [], by = 'boss', why = '', asked = '', files = [] }) {
-  const t = { id: uid(), title: title.trim(), brief: `${brief.trim()}${files.length ? `\n\n${enclosed(files)}` : ''}`, to, after, by, why, asked, status: 'waiting', steps: [], at: Date.now() };
+/** by: 'boss' or an agent's id. why: the reason, in the words it was given. asked: the boss's own words that led to it. folder: the project it is in, if any. */
+function addTask({ title, brief, to, after = [], by = 'boss', why = '', asked = '', files = [], folder }) {
+  const t = { id: uid(), title: title.trim(), brief: `${brief.trim()}${files.length ? `\n\n${enclosed(files)}` : ''}`, to, after, by, why, asked, folder, status: 'waiting', steps: [], at: Date.now() };
   office.tasks.push(t);
   changed();
   return t;
@@ -241,7 +248,7 @@ async function startWork(id, taskId) {
   Object.assign(t, { status: 'working', steps: [], advice: [], error: null, link: null, question: null, job: uid() });
   changed();
   const out = await think(a, {
-    id: t.job, kind: 'work', task: { title: t.title, brief: t.brief, origin: originOf(t) },
+    id: t.job, kind: 'work', task: { title: t.title, brief: `${t.brief}${inProject(a, t.folder)}`, origin: originOf(t), folder: t.folder },
     inputs: t.after.map(task).filter(Boolean).map((x) => ({ title: x.title, from: nameOf(x.to), result: x.result })),
   }, { task: t, onStep: (text) => { t.steps.push(text); if (text.startsWith('Opening ')) browsing.add(id); if (t.steps.length > 200) t.steps.shift(); changed(); } });
   t.question = null;
@@ -249,7 +256,8 @@ async function startWork(id, taskId) {
   questions.delete(t.id);
   if (out.stopped) t.status = 'stopped';
   else if (out.error) Object.assign(t, { status: 'failed', error: out.error, link: out.link });
-  else Object.assign(t, { status: 'done', result: out.result, via: out.via });
+  else Object.assign(t, { status: 'done', result: out.result, via: out.via, changed: out.changed });
+  if (changes?.folder === t.folder) changes?.look();
   const bot = sim.bots.get(id);
   if (bot && agent(id)) {
     sim.finish(id, t.status === 'done' ? `Done: ${t.title}` : '');
@@ -279,6 +287,13 @@ function answerTask(t, text) {
   changed();
 }
 
+/** Who somebody is, for the AI. */
+const self = (a) => ({ brain: a.brain, effort: a.effort, me: card(a), team: roster(), leads: leads(a), notes: [...(office.notes ?? []), ...(a.notes ?? [])] });
+/** The AI they think with. */
+const aiOf = (a) => { const id = (a.brain ?? 'auto').split(':')[0]; return id === 'auto' ? mainAI() : store.settings.providers.find((x) => x.id === id); };
+/** Claude Code and Codex are in the project's folder by themselves. Every other AI has to know where it is. */
+const inProject = (a, folder) => (folder && !aiOf(a)?.program ? `\n\nThis is about the project in ${folder}. Use full paths there.` : '');
+
 /** Lets someone think: one job for the AI, with their progress and everything they do in the office. */
 async function think(a, data, { task: t = null, words = '', files = [], onText, onStep } = {}) {
   const id = data.id ?? uid();
@@ -291,7 +306,7 @@ async function think(a, data, { task: t = null, words = '', files = [], onText, 
     try { out = { text: await ACTIONS[e.name](e.input, { a, t, words, files, job: id }) }; } catch (err) { out = { error: err.message }; }
     desk.answer({ id, call: e.call, ...out });
   });
-  const out = await desk.job({ ...data, id, brain: a.brain, effort: a.effort, me: card(a), team: roster(), leads: leads(a), notes: [...(office.notes ?? []), ...(a.notes ?? [])], asked: words || t?.asked });
+  const out = await desk.job({ ...data, id, ...self(a), asked: words || t?.asked });
   live.delete(id);
   for (const x of approvals.filter((y) => y.job === id)) x.answer({ ok: false }, true);
   return out;
@@ -501,7 +516,7 @@ const ACTIONS = {
       return found.id;
     });
     if (!words) countOwn();
-    addTask({ title, brief, files, to: to.id, after: first, by: to === a ? 'boss' : a.id, why: words ? `${boss()} said: “${words.slice(0, 400)}”` : t ? `It is part of “${t.title}”.` : '', asked: words || t?.asked });
+    addTask({ title, brief, files, folder: words ? threads.now(a.id).folder : t?.folder, to: to.id, after: first, by: to === a ? 'boss' : a.id, why: words ? `${boss()} said: “${words.slice(0, 400)}”` : t ? `It is part of “${t.title}”.` : '', asked: words || t?.asked });
     return `Added to the board for ${to.name}. ${to === a ? 'You start it when you are back at your desk.' : `${to.name} starts it when free.`}`;
   },
 
@@ -681,10 +696,11 @@ function addLine(id, who, text, taskId, files) {
   save();
   renderTalk(id);
 }
-const history = (id) => {
+/** seen: also say what the program behind this chat knows already. */
+const history = (id, seen = false) => {
   const lines = (office.chats[id] ?? []).filter((l) => l.text.trim() && !l.bad).slice(-30);
   while (lines.length && lines[0].who === 'agent') lines.shift(); // a conversation starts with somebody else
-  return lines.map((l) => (l.who === 'agent' ? { role: 'assistant', content: l.text } : { role: 'user', content: l.who === 'note' ? `<event>${l.text}</event>` : [l.text, enclosed(l.files)].filter(Boolean).join('\n\n') }));
+  return lines.map((l) => ({ ...(l.who === 'agent' ? { role: 'assistant', content: l.text } : { role: 'user', content: l.who === 'note' ? `<event>${l.text}</event>` : [l.text, enclosed(l.files)].filter(Boolean).join('\n\n') }), ...(seen && { seen: !!l.seen }) }));
 };
 /** link: the page where the boss can put it right. */
 function fail(id, text, link) {
@@ -727,24 +743,26 @@ async function tell(chat, text, files = []) {
       drawBoxes();
       await answer(next, turn.id);
     }
-  } finally { turns.delete(chat); drawBoxes(); }
+  } finally { turns.delete(chat); drawBoxes(); changes?.look(); }
 }
 /** In a live voice chat they say it while they write it. */
 const voiceFor = (chat, a) => (onCall?.chat === chat ? (onCall.voice = talker(a.name, LANGUAGES[store.settings.language], () => { if (onCall) { onCall.state = 'Speaking. Press to interrupt'; drawBoxes(); } })) : null);
 /** The answer was stopped. What was said so far stays. */
-function cutOff(chat, line) {
+function cutOff(chat, line, seen) {
   const said = line.soFar();
+  const from = office.chats[chat].length;
   if (said) addLine(chat, 'agent', `${said} …`);
   addLine(chat, 'note', 'You stopped this answer.');
+  if (seen) office.chats[chat].slice(from).forEach((l) => (l.seen = true));
 }
 
 /** What somebody knows in a chat. */
 function knows(a) {
   const mine = office.tasks.filter((x) => x.to === a.id);
   const t = taskOf(a.id) ?? mine.find((x) => x.status === 'waiting');
-  const results = mine.filter((x) => x.result).slice(-2).map((x) => `\nYour report on “${x.title}”:\n${x.result.slice(0, 6000)}`).join('');
   return {
-    openings: openings(), now: `${situation(a)}${results}${leads(a) ? `\n\n${teamNow()}` : ''}`,
+    openings: openings(), now: `${situation(a)}${leads(a) ? `\n\n${teamNow()}` : ''}`,
+    reports: mine.filter((x) => x.result).slice(-2).map((x) => `Your report on “${x.title}”:\n${x.result.slice(0, 6000)}`),
     facts: { doing: sim.status(a.id, nameOf).doing, task: t && { title: t.title, by: nameOf(t.by), why: t.why, step: t.steps.at(-1) }, waiting: mine.filter((x) => x.status === 'waiting' && x !== t).length },
   };
 }
@@ -768,22 +786,33 @@ async function talkTo(id, text, files, job) {
   const said = approval(id) ? verdict(text) : null;
   if (said !== null) return approval(id).answer(said ? { ok: true } : { ok: false, words: /\s/.test(text.trim()) ? text : '' });
   if (asking && !/\?\s*$/.test(text)) return answerTask(asking, [text, enclosed(files)].filter(Boolean).join('\n\n')); // a question back is answered first
-  const past = history(id).slice(0, -1);
+  const past = history(id, true).slice(0, -1);
+  const thread = threads.now(id);
+  const heard = [...office.chats[id]];
+  const theirs = ownCommand(id, text); // as it is
+  renderChats(); // its first words are its name there
   const line = speaking(id, bot);
   const voice = voiceFor(id, a);
-  const out = await think(a, { id: job, kind: 'chat', history: past, text: asSaid(text), attached: files.map((f) => f.path), ...knows(a) }, { words: text, files, onText: (e) => { line.hear(e); voice?.hear(e); }, onStep: line.step });
+  const about = knows(a);
+  about.now += inProject(a, thread.folder);
+  const out = await think(a, { id: job, kind: 'chat', thread, history: past, text: theirs ? text : asSaid(text), attached: files.map((f) => f.path), ...about }, { words: text, files, onText: (e) => { line.hear(e); voice?.hear(e); }, onStep: line.step });
+  if (out.session) { // Claude Code or Codex keeps this chat, and knows what was said up to here
+    Object.assign(thread, { session: out.session, app: out.app, fork: false });
+    heard.forEach((l) => (l.seen = true));
+  }
   voice?.finish(out.result);
   await line.finish(out.result?.trim());
   if (!agent(id)) return;
-  if (out.stopped) return cutOff(id, line);
+  if (out.stopped) return cutOff(id, line, !!out.session);
   if (out.error) return fail(id, out.error, out.link);
-  reply(id, a, out.result.trim() || 'On it.', line.used);
+  reply(id, a, out.result.trim() || 'On it.', line.used, { seen: !!out.session, changed: out.changed });
 }
 
-/** used: what they did for this answer, such as reading a file. */
-function reply(chat, a, text, used = []) {
+/** used: what they did for this answer, such as reading a file. changed: the files they wrote to. */
+function reply(chat, a, text, used = [], { seen = false, changed: files = [] } = {}) {
   addLine(chat, 'agent', text);
-  if (used.length) { office.chats[chat].at(-1).used = used.slice(-20); renderTalk(chat); }
+  Object.assign(office.chats[chat].at(-1), { ...(used.length && { used: used.slice(-60) }), ...(files.length && { changed: files.slice(0, 200) }), ...(seen && { seen }) });
+  renderTalk(chat);
   says(a.id, text);
   if (store.settings.speak && !onCall) speak(text, a.name, LANGUAGES[store.settings.language]);
 }
@@ -817,6 +846,59 @@ async function tellOffice(text, files, job) {
     else confirmDialog('Install this skill?', `${a.name} wants to install ${names.join(', ') || 'a skill'} from ${link} for the whole team. Your team follows what a skill says. Add only what you trust.`, 'Install', add);
   }
   if (made.length && !open) show('work');
+}
+
+// ---------- several chats with one person ----------
+const abilities = new Map(); // person -> the commands of their own Claude Code
+const ownCommand = (chat, text) => { const c = split(text); return !!c && !!abilities.get(chat)?.some((x) => x.name.toLowerCase() === c.name); };
+let warming;
+/** Gets their Claude Code or Codex going when you open the chat, so that the first answer does not have to wait for it. Costs nothing. */
+function warm(id = open) {
+  clearTimeout(warming);
+  warming = setTimeout(async () => {
+    const a = agent(id);
+    if (!a || open !== id || turns.has(id) || !aiOf(a)?.program) return;
+    const { commands } = await desk.warm({ thread: threads.now(id), ...self(a) });
+    if (!commands) return; // it says what is wrong when you ask something
+    abilities.set(id, commands);
+    for (const form of document.querySelectorAll('form[data-chat]')) form.relist();
+  }, 400);
+}
+/** Somebody who is answering cannot be in another chat at the same time. */
+const free = (id) => { if (turns.has(id)) toast(`${nameOf(id)} is still answering here. Stop it, or wait a moment.`); return !turns.has(id); };
+/** left: the chat you come from. Nothing of it is kept when nothing was said. */
+function enter(id, left) {
+  if (!threads.old(id).some((t) => t.id === left)) desk.closeThread({ id: left });
+  save();
+  if (open !== id) return openAgent(id);
+  renderWho();
+  renderTalk(id);
+  renderSides();
+  warm();
+  $('dock').querySelector('.composer textarea')?.focus();
+}
+const newChat = (id, about) => { if (free(id)) enter(id, threads.start(id, about)); };
+/** Goes on with a chat of Claude Code or Codex, here. */
+async function openPast(id, past) {
+  const there = threads.holder(past.id);
+  if (there && agent(there.who)) {
+    if (threads.now(there.who).id === there.id) return openAgent(there.who);
+    return free(there.who) && enter(there.who, threads.go(there.who, there.id));
+  }
+  if (!free(id)) return;
+  const place = await inFolder(past.folder);
+  if (!place) return;
+  const out = await desk.pastChat({ app: past.app, id: past.id });
+  if (out.error) return toast(out.error);
+  newChat(id, { title: out.title, folder: place.folder, app: out.app, session: out.id, fork: out.fork, lines: out.lines.map((l) => ({ ...l, seen: true })) });
+}
+/** Opens a project for the team, or asks you for one. null when you did not want that. The office's own folder has no name here. */
+async function inFolder(folder) {
+  const out = await desk.openProject({ folder });
+  if (out.error) { toast(out.error); return null; }
+  if (!out.folder) return null;
+  lookProjects();
+  return { folder: out.folder === projects?.root ? undefined : out.folder };
 }
 
 // ---------- commands ----------
@@ -873,7 +955,9 @@ const CHOICES = {
   theme: () => Object.entries(THEMES).map(([name, t]) => ({ name, label: t.label, words: '', on: name === (store.settings.look.theme ?? 'stationery') })),
 };
 const talk = tell;
-const asks = (what, words) => (rest, chat) => talk(chat, `${words} ${rest || what}`);
+/** Some things only the chat with one person has. */
+const personal = (chat) => { if (!agent(chat)) toast('Click a person first. Each of them has their own chats and projects.'); return !!agent(chat); };
+const asks = (what, words) => (rest, chat) => talk(chat, `${words} ${rest || (what && agent(chat) && threads.now(chat).folder) || what}`.trim());
 const copy = (text, done) => navigator.clipboard.writeText(text).then(() => toast(done), () => toast('Copying did not work.'));
 const DO = {
   help: helpDialog,
@@ -904,20 +988,32 @@ const DO = {
     mine.forEach((t) => stopTask(t));
     toast(`Stopped ${mine.length === 1 ? `“${mine[0].title}”` : `${mine.length} tasks`}.`);
   },
-  clear: (_rest, chat) => confirmDialog('Empty this chat?', `${chat === 'office' ? 'The office forgets what was said here' : `${nameOf(chat)} forgets what you two said here`}. What they saved as learned stays, and so does finished work.`, 'Empty it', () => { office.chats[chat] = []; save(); renderTalk(chat); }),
+  clear: (_rest, chat) => (agent(chat) ? newChat(chat, { folder: threads.now(chat).folder }) : confirmDialog('Empty this chat?', 'The office forgets what was said here. What they saved as learned stays, and so does finished work.', 'Empty it', () => { office.chats[chat] = []; save(); renderTalk(chat); })),
+  chats: (_rest, chat) => personal(chat) && setFull(true),
+  changes: (_rest, chat) => personal(chat) && setFull(true, true),
+  commit: asks('', 'Commit the changes in this project with a clear message'),
+  fork(_rest, chat) {
+    if (!personal(chat) || !free(chat)) return;
+    const now = threads.now(chat);
+    newChat(chat, { ...now, title: `Copy of ${titleOf(now, office.chats[chat])}`, fork: !!now.session, lines: structuredClone(office.chats[chat] ?? []) });
+  },
+  rename(rest, chat) { if (!personal(chat)) return; if (!rest) return toast('Put the name after it: /rename New website'); threads.now(chat).title = rest.slice(0, 80); save(); renderWho(); renderSides(); },
+  full: (_rest, chat) => (agent(chat) ? setFull(!full) : tall()),
   copy(_rest, chat) { const l = (office.chats[chat] ?? []).findLast((x) => x.who === 'agent'); if (l) copy(l.text, 'Copied the last answer.'); else toast('There is no answer yet.'); },
   export: (_rest, chat) => copy((office.chats[chat] ?? []).map((l) => `${l.who === 'boss' ? boss() : l.who === 'agent' ? (chat === 'office' ? chief()?.name : nameOf(chat)) : 'Note'}: ${l.text}`).join('\n\n'), 'Copied the whole chat.'),
   theme: (value) => configure({ look: { ...store.settings.look, theme: value, accent: undefined } }),
   config: () => openSettings('general'),
   login: () => openSettings('ai', mainAI()?.id ?? 'claude'),
 };
+const THEIRS = new Set(['review', 'security-review', 'init', 'commit']); // better done by their own Claude Code, when it has them
 /** Runs what was typed if it is a command. False when it is something to say. Throws when there is no such thing. */
 function runCommand(text, chat) {
   const typed = split(text);
   if (!typed) return false;
   const c = commandNamed(typed.name);
+  if (ownCommand(chat, text) && (!c || THEIRS.has(c.name))) return false; // their Claude Code does it
   if (!c) {
-    if (skillNamed(typed.name)) return false;
+    if (skillNamed(typed.name) || (agent(chat) && aiOf(agent(chat))?.program && !abilities.has(chat))) return false;
     throw new Error(ELSEWHERE[typed.name] ?? `There is no /${typed.name}. Type / to see everything there is.`);
   }
   let { rest } = typed;
@@ -933,7 +1029,11 @@ function runCommand(text, chat) {
 /** What to offer while somebody types. */
 function offers(text, chat) {
   const first = /^\/(\S*)$/.exec(text);
-  if (first) return matching([...COMMANDS, ...skillsNow()], first[1]);
+  if (first) {
+    const own = (abilities.get(chat) ?? []).filter((c) => !commandNamed(c.name.toLowerCase()) || THEIRS.has(c.name));
+    const has = new Set(own.map((c) => c.name));
+    return matching([...COMMANDS.filter((c) => !has.has(c.name)).map((c) => ({ ...c, group: 'Commands' })), ...own.map((c) => ({ name: c.name, words: c.words, arg: c.arg?.slice(0, 40), group: aiOf(agent(chat))?.name ?? 'Their own' })), ...skillsNow().filter((s) => !has.has(s.name)).map((s) => ({ ...s, group: 'Skills' }))], first[1]);
+  }
   const more = /^\/(\S+)\s+(.*)$/.exec(text);
   const c = more && commandNamed(more[1].toLowerCase());
   return CHOICES[c?.name] ? matching(CHOICES[c.name](chat), more[2]).map((x) => ({ ...x, full: `/${c.name} ${x.name}` })) : [];
@@ -974,7 +1074,83 @@ function show(name) {
   renderDock();
   if (tab === 'running') lookRunning();
 }
+/** The chat over the whole window, with your chats on the left and, if you want, what changed on the right. */
+let full = false;
+let changes = null; // the panel on the right, while it is open
+let projects = null; // what desk.projects() said last
+let find = ''; // what you look for in the list of chats
+function setFull(on, seeing = !!changes) {
+  full = on && !!open;
+  changes = full && seeing ? changes ?? changesFor(open) : null;
+  renderSides();
+  if (full) lookProjects();
+  $('dock').querySelector('.composer textarea')?.focus();
+}
+/** The office's chat, as high as the window. */
+function tall(on = !$('front').classList.contains('tall')) {
+  $('front').classList.toggle('tall', on);
+  $('front').style.top = on ? `${$('strip').offsetHeight + 2}px` : '';
+  $('log').hidden = false;
+  renderTalk('office');
+  $('log').scrollTop = $('log').scrollHeight;
+}
+async function lookProjects() {
+  const out = await desk.projects();
+  if (out.error) return toast(out.error);
+  projects = out;
+  if (full) renderChats();
+}
+const changesFor = (id) => Object.assign(changesPane({
+  folder: threads.now(id).folder, name: folderName(threads.now(id).folder ?? 'The office’s own folder'), writer: nameOf(id), close: () => setFull(true, false),
+  write(files, push, branch) {
+    const all = files.length > 30 ? `all ${files.length} changed files` : files.join(', ');
+    tell(id, `Commit these changes with a clear message${branch ? `, right here on the branch ${branch}` : ''}${push ? ', then push them' : ''}: ${all}`);
+  },
+}), { who: id });
+/** Does something that changes how wide the chat is, and stays at its end. */
+function atItsEnd(change) {
+  const box = $('talk');
+  const stick = box && atEnd(box);
+  change();
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+const renderSides = () => atItsEnd(drawSides);
+function drawSides() {
+  if (!open) return;
+  document.body.classList.toggle('full', full);
+  const chat = $('dock').querySelector('.chat');
+  for (const el of $('dock').querySelectorAll(':scope > :not(.chat)')) el.remove();
+  renderWho();
+  if (!full) return;
+  if (changes && (changes.who !== open || changes.folder !== threads.now(open).folder)) changes = changesFor(open);
+  const seek = h('input', { type: 'search', placeholder: 'Search chats and projects', 'aria-label': 'Search chats and projects', value: find, oninput: (e) => { find = e.target.value; renderChats(); } });
+  chat.before(h('nav', { class: 'chats', 'aria-label': 'Chats' },
+    h('div', { class: 'top' },
+      h('button', { class: 'back', onclick: () => setFull(false) }, '‹ Back to the office'),
+      h('select', { 'aria-label': 'Who you talk to', value: open, onchange: (e) => openAgent(e.target.value) }, people()),
+      h('button', { class: 'btn go', onclick: () => newChat(open, { folder: threads.now(open).folder }) }, 'New chat'), seek),
+    h('div', { class: 'scroll', id: 'chats' }),
+    h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: async () => { const place = await inFolder(); if (place) newChat(open, place); } }, 'Open a folder…'))));
+  if (changes) chat.after(changes.el);
+  renderChats();
+}
+function renderChats() {
+  const box = $('chats');
+  if (!box) return;
+  const top = box.scrollTop;
+  box.replaceChildren(...chatList({ name: nameOf(open), now: threads.now(open), lines: office.chats[open] ?? [], old: threads.old(open), seen: projects, find }, {
+    ago, redraw: renderChats,
+    go: (id) => free(open) && enter(open, threads.go(open, id)),
+    drop: (t) => confirmDialog('Delete this chat?', `“${titleOf(t)}” is taken out of Krampus.${t.session ? ' Claude Code or Codex may still have its own copy.' : ''}`, 'Delete it', () => { threads.drop(open, t.id); desk.closeThread({ id: t.id }); save(); renderChats(); }),
+    start: async (folder) => { const place = await inFolder(folder); if (place) newChat(open, place); },
+    past: (c) => openPast(open, c),
+    close: async (folder) => { await desk.closeProject({ folder }); lookProjects(); },
+  }));
+  box.scrollTop = top;
+}
+
 function setOpen(id) {
+  if (!id) { full = false; changes = null; }
   if (open && sim.bots.get(open)) sim.bots.get(open).attending = false;
   open = id;
   world.selected = id;
@@ -986,7 +1162,8 @@ function openAgent(id) {
   $('log').hidden = true;
   world.focus(id);
   renderDock();
-  $('dock').querySelector('textarea')?.focus();
+  $('dock').querySelector('.composer textarea')?.focus();
+  warm();
 }
 
 function changed() {
@@ -1039,6 +1216,7 @@ $('model').addEventListener('change', (e) => {
 
 function renderDock() {
   if (open) return renderAgent();
+  document.body.classList.remove('full');
   const old = $('dock').querySelector('.scroll');
   const top = old?.dataset.tab === tab ? old.scrollTop : 0;
   const asking = approvals.length + office.tasks.filter((t) => t.status === 'asking').length;
@@ -1134,10 +1312,10 @@ function renderAgent() {
   const talk = h('div', { class: 'scroll talk', id: 'talk' });
   const form = h('form', { class: 'composer' });
   const quick = ['What are you working on, and why?', 'Bring me a coffee', 'Take a new task from your manager', 'Dance for me'];
-  $('dock').replaceChildren(h('div', { class: 'who', id: 'who' }), talk, h('div', { class: 'foot' },
-    h('div', { class: 'quick' }, quick.map((q) => h('button', { type: 'button', onclick: () => tell(a.id, q) }, q))), form));
+  $('dock').replaceChildren(h('div', { class: 'chat' }, h('div', { class: 'who', id: 'who' }), talk, h('div', { class: 'foot' },
+    h('div', { class: 'quick', id: 'quick' }, quick.map((q) => h('button', { type: 'button', onclick: () => tell(a.id, q) }, q))), form)));
   composer(form, { label: `Talk to ${a.name}, or type /`, chat: a.id });
-  renderWho();
+  renderSides();
   renderTalk(a.id);
 }
 
@@ -1147,9 +1325,16 @@ function renderWho() {
   const t = taskOf(a.id);
   const here = called.has(a.id);
   const queued = office.tasks.filter((x) => x.to === a.id && x.status === 'waiting').length;
+  const { folder } = threads.now(a.id);
+  const tool = (sign, words, onclick, on, say = full) => h('button', { class: `icon${on ? ' lit' : ''}`, title: words, 'aria-label': words, 'aria-pressed': on == null ? null : String(on), onclick }, sign(), say ? h('span', {}, words) : null);
   $('who').replaceChildren(...[
-    h('button', { class: 'back', onclick: () => { world.goHome(); show(tab); } }, '‹ Back to everyone'),
-    h('div', {}, h('h2', {}, a.name), h('p', {}, `${a.role}, ${a.dept}${a.lead ? ' lead' : ''}`), thinksWith(a)),
+    h('div', { class: 'bar' },
+      full ? null : h('button', { class: 'back', onclick: () => { world.goHome(); show(tab); } }, '‹ Back to everyone'),
+      full ? null : tool(ICON.chats, 'Chats and projects', () => setFull(true)),
+      tool(ICON.changes, 'Changes', () => setFull(true, !changes), !!changes),
+      tool(full ? ICON.small : ICON.whole, full ? 'Leave full screen' : 'Full screen', () => setFull(!full), null, true)),
+    h('div', { class: 'name' }, h('h2', {}, a.name), h('p', {}, `${a.role}, ${a.dept}${a.lead ? ' lead' : ''}`), thinksWith(a)),
+    folder ? h('p', { class: 'where', title: folder }, `In the project ${folderName(folder)}`) : null,
     h('div', { class: 'now' }, h('span', { class: 'pill', 'data-pill': a.id }), h('span', { 'data-live': a.id })),
     t ? h('p', {}, `Task from ${nameOf(t.by)}: ${t.title}${queued ? `, and ${queued} more waiting` : ''}`) : queued ? h('p', {}, `${queued} waiting`) : null,
     h('div', { class: 'row' },
@@ -1169,8 +1354,8 @@ function renderWho() {
 
 /** The AI, model and effort this person uses. */
 function thinksWith(a) {
-  const [id, ...own] = (a.brain ?? 'auto').split(':');
-  const p = id === 'auto' ? mainAI() : store.settings.providers.find((x) => x.id === id);
+  const own = (a.brain ?? 'auto').split(':').slice(1);
+  const p = aiOf(a);
   if (!p) return null;
   const model = own.join(':') || p.model;
   const effort = a.effort || store.settings.effort;
@@ -1211,11 +1396,25 @@ function approvalCard(it) {
     all ? h('small', {}, `“For this task” covers ${all}.`) : null));
 }
 
+/** Shows a file they mention or wrote in its folder. */
+async function showFile(name) {
+  const file = name.replace(/^file:\/\//, '').replace(/(:\d+(-\d+)?|#L\d+(-L?\d+)?)$/, '');
+  const folder = open && threads.now(open).folder;
+  const out = await desk.reveal({ file: folder && !/^([/~\\]|[a-z]:)/i.test(file) ? `${folder}/${file}` : file });
+  if (out.error) toast(out.error);
+}
+document.addEventListener('click', (e) => {
+  const code = e.target.closest?.('.code .copy')?.closest('.code');
+  if (code) return copy(code.querySelector('pre').textContent, 'Copied.');
+  const path = e.target.closest?.('.md .path');
+  if (path) showFile(path.dataset.file);
+});
+
 const talkBox = (id) => (id === 'office' ? $('log') : id === open ? $('talk') : null);
 const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 80;
 function fillDraft(el, { text, step }) {
-  if (text) el.innerHTML = markdown(text);
-  else el.replaceChildren(h('span', { class: 'dots' }, step || 'Thinking'));
+  el.innerHTML = markdown(text);
+  if (!text || step) el.append(h('span', { class: 'dots' }, step || 'Thinking'));
   return el;
 }
 /** Only the line being spoken changes, many times a second. */
@@ -1239,7 +1438,7 @@ function speaking(id, bot) {
   const add = (text) => waiting.push(...Array.from(pieces.segment(text), (s) => s.segment));
   const timer = setInterval(() => {
     const now = performance.now();
-    const n = Math.max(1, Math.round((waiting.length * (now - last)) / 1000));
+    const n = Math.max(1, Math.round((waiting.length * (now - last)) / 250));
     last = now;
     if (!waiting.length) return empty?.();
     d.text += waiting.splice(0, n).join('');
@@ -1252,10 +1451,11 @@ function speaking(id, bot) {
     soFar: () => (d.text + waiting.join('')).trim(),
     hear({ delta = '', reset }) {
       if (reset) { waiting = []; d.text = ''; renderDraft(id); }
+      if (delta) d.step = '';
       add(delta);
     },
     /** What they do meanwhile. Long ones are notices about the AI. */
-    step(text) { d.step = text.length < 90 ? text : ''; if (d.step) used.push(text); if (!d.text) renderDraft(id); },
+    step(text) { d.step = text.length < 90 ? text : ''; if (d.step) used.push(text); renderDraft(id); },
     /** Resolves when all of it is on screen, or at once when there is nothing to say. */
     async finish(text) {
       if (text && !d.text && !waiting.length) add(text); // this AI sent it in one go
@@ -1276,13 +1476,14 @@ function renderTalk(id) {
   if (!box) return;
   const lines = office.chats[id] ?? [];
   const stick = atEnd(box);
-  const rows = lines.slice(-80).map((l) => {
+  const rows = lines.slice(id === 'office' || full ? -300 : -80).map((l) => {
     const el = h('div', { class: `msg ${l.who}${l.bad ? ' bad' : ''}` });
     // Notes are kept as the agent knows them. "You" there is the agent, so say who for the boss.
     if (l.who === 'agent') { el.classList.add('md'); el.innerHTML = markdown(l.text); }
     else el.textContent = l.who === 'note' && id !== 'office' ? l.text.replace(/^You (asked|told|said)/gm, `${nameOf(id)} $1`).replace(/\b(asked|told|gave) you\b/, `$1 ${nameOf(id)}`).replace(/\. You said:/, `. ${nameOf(id)} said:`) : l.text;
     if (l.files) el.append(filesOf(l.files));
-    if (l.used) el.append(h('ul', { class: 'used', 'aria-label': 'What they did for this' }, l.used.map((x) => h('li', {}, x))));
+    if (l.changed) el.append(h('div', { class: 'files' }, l.changed.slice(0, 8).map((f) => h('button', { type: 'button', title: `${f}. Show it in its folder`, onclick: () => showFile(f) }, ICON.file(), h('span', {}, folderName(f)))), h('button', { type: 'button', class: 'btn', onclick: () => setFull(true, true) }, `See ${l.changed.length === 1 ? 'the change' : 'the changes'}`)));
+    if (l.used) el.append(l.used.length === 1 ? h('div', { class: 'used' }, l.used[0]) : h('details', { class: 'used' }, h('summary', {}, `${l.used.length} steps`), h('ol', {}, l.used.map((x) => h('li', {}, x)))));
     if (l.task && task(l.task)) el.append(h('br'), h('button', { class: 'btn', onclick: () => taskView(task(l.task)) }, task(l.task).status === 'done' ? 'See the result' : 'See the task'));
     if (l.link) el.append(h('br'), webButton(l.link, 'Open the billing page'));
     return el;
@@ -1293,8 +1494,14 @@ function renderTalk(id) {
   rows.push(...queue.map((x) => h('div', { class: 'msg boss queued' }, x.text, x.files.length ? filesOf(x.files) : null,
     h('small', {}, 'Comes next ', h('button', { type: 'button', onclick: () => { queue.splice(queue.indexOf(x), 1); renderTalk(id); } }, 'Take it back')))));
   if (!rows.length) rows.push(h('div', { class: 'msg note' }, id === 'office' ? '' : `Say hello to ${nameOf(id)}, ask how it is going, or hand over some work.`));
-  if (id === 'office') box.replaceChildren(h('div', { class: 'talk' }, rows.slice(-12)));
-  else box.replaceChildren(...rows);
+  if (id === 'office') {
+    const high = $('front').classList.contains('tall');
+    const size = h('button', { class: 'icon', title: high ? 'Smaller' : 'Full height', 'aria-label': high ? 'Smaller' : 'Full height', onclick: () => tall() }, high ? ICON.small() : ICON.whole());
+    box.replaceChildren(h('div', { class: 'talk' }, h('div', { class: 'size' }, size), rows.slice(high ? -100 : -12)));
+  } else {
+    box.replaceChildren(...rows);
+    $('quick').hidden = lines.some((l) => l.who === 'boss');
+  }
   if (stick || drafts[id]?.text === '') box.scrollTop = box.scrollHeight;
 }
 
@@ -1395,9 +1602,8 @@ function composer(form, { label, chat = 'office' }) {
   let lines = []; // the buttons in the list
   function suggest(list = offers(input.value, chat)) {
     fits = list;
-    const all = input.value === '/'; // then commands and skills each have a heading
-    const skills = fits.filter((x) => x.skill).length;
-    const part = (x, i) => (all && (!i || x.skill !== fits[i - 1].skill) ? [h('div', { class: 'part', role: 'presentation' }, x.skill ? `Skills (${skills})` : `Commands (${fits.length - skills})`)] : []);
+    const all = input.value === '/'; // then each kind has a heading
+    const part = (x, i) => (all && x.group !== fits[i - 1]?.group ? [h('div', { class: 'part', role: 'presentation' }, `${x.group} (${fits.filter((y) => y.group === x.group).length})`)] : []);
     lines = fits.map((x, i) => h('button', { type: 'button', role: 'option', tabindex: -1, id: `${menu.id}-${i}`, 'aria-selected': 'false', onclick: () => pick(x) },
       h('b', {}, x.label ?? `/${x.name}`, x.arg ? h('i', {}, ` ${x.arg}`) : null, x.on ? h('i', {}, ' now') : null), h('span', {}, x.words)));
     menu.replaceChildren(...fits.flatMap((x, i) => [...part(x, i), lines[i]]));
@@ -1423,7 +1629,7 @@ function composer(form, { label, chat = 'office' }) {
     suggest();
   }
   menu.addEventListener('mousedown', (e) => e.preventDefault()); // the text box keeps the focus
-  input.addEventListener('input', () => suggest());
+  input.addEventListener('input', () => { suggest(); if (input.value.length === 1) warm(chat); });
   input.addEventListener('blur', () => suggest([]));
   input.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); form.attach(e.clipboardData.files); } });
   const pickFiles = h('input', { type: 'file', multiple: true, hidden: true, tabindex: -1, 'aria-hidden': 'true', onchange: () => { form.attach(pickFiles.files); pickFiles.value = ''; } });
@@ -1479,6 +1685,7 @@ function composer(form, { label, chat = 'office' }) {
       if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); return pick(fits[at], !!fits[at].full); }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return pick(fits[at]); }
     }
+    if (e.key === 'Escape' && turns.has(chat)) { e.stopPropagation(); return desk.stop({ id: turns.get(chat).id }); }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(input.value); }
   });
   form.addEventListener('submit', (e) => { e.preventDefault(); submit(input.value); });
@@ -1645,10 +1852,11 @@ const people = (first) => [
 ].filter(Boolean);
 
 function taskDialog(to) {
+  const places = projects?.open ?? store.settings.outside.projects ?? [];
   openDialog(sheet('Give a task', ['Give task', (f) => {
     const [title, brief, id] = [f.get('title').trim(), f.get('brief').trim(), f.get('to')];
     if (!id) { tell('office', `${title}${brief ? `\n${brief}` : ''}`); return; }
-    addTask({ title, brief: brief || title, to: id, why: f.get('why').trim(), asked: `${title}\n${brief}` });
+    addTask({ title, brief: brief || title, to: id, why: f.get('why').trim(), asked: `${title}\n${brief}`, folder: f.get('folder') || undefined });
     office.rest = null;
     toast(`${nameOf(id)} has it.`);
     if (!open) show('work');
@@ -1656,6 +1864,7 @@ function taskDialog(to) {
   field('Who', h('select', { name: 'to', value: to ?? '' }, people(h('option', { value: '' }, `Let ${chief()?.name ?? 'the office'} decide who does what`)))),
   field('Task', h('input', { name: 'title', required: true, maxlength: 120, placeholder: 'Write the welcome email for new customers' })),
   field('Details', h('textarea', { name: 'brief', maxlength: 20000, placeholder: 'Audience, tone, length, anything they should know' }), 'Optional'),
+  places.length ? field('Project', h('select', { name: 'folder', value: (to && threads.now(to).folder) || '' }, h('option', { value: '' }, 'None, in the office’s own folder'), places.map((p) => h('option', { value: p }, folderName(p))))) : null,
   field('Why it matters', h('input', { name: 'why', maxlength: 300, placeholder: 'New customers do not know where to start' }), 'Optional. People do better work when they know the reason.')));
 }
 
@@ -1664,14 +1873,14 @@ function taskView(t) {
   const who = h('select', { 'aria-label': 'Who does it', value: t.to }, people());
   const result = h('div', { class: 'md' });
   result.innerHTML = markdown(t.result ?? '');
-  const written = [...new Set(t.steps.filter((s) => s.startsWith('Writing ')).map((s) => s.slice(8)))];
+  const written = t.changed ?? [...new Set(t.steps.filter((s) => s.startsWith('Writing ')).map((s) => s.slice(8)))];
   openDialog(h('div', { class: 'sheet' },
     h('div', { class: 'row' }, h('h2', {}, t.title), h('span', { class: `pill ${t.status}` }, LABEL[t.status])),
     h('p', { class: 'hint' }, `${originOf(t)}${t.via ? ` Done with ${t.via}.` : ''}`),
     t.error ? h('p', { class: 'err' }, t.error) : null,
     t.link ? h('div', { class: 'row' }, webButton(t.link, 'Open the billing page')) : null,
     t.result ? result : h('p', { class: 'brief' }, t.brief),
-    t.status === 'done' && t.via !== 'Demo' && written.length ? h('div', { class: 'row' }, written.map((file) => h('button', { class: 'btn', onclick: async () => { const r = await desk.reveal({ file }); if (r.error) toast(r.error); } }, `Show ${file}`))) : null,
+    t.status === 'done' && t.via !== 'Demo' && written.length ? h('div', { class: 'row' }, written.map((file) => h('button', { class: 'btn', onclick: () => showFile(file) }, `Show ${folderName(file)}`))) : null,
     t.advice?.length ? h('details', { open: true }, h('summary', {}, 'Advice from colleagues'), t.advice.map((x) => h('blockquote', {}, h('small', {}, x.question), h('p', {}, h('b', {}, `${x.who}: `), x.answer)))) : null,
     t.steps.length ? h('details', {}, h('summary', {}, `What they did (${t.steps.length} steps)`), h('ol', { class: 'steps' }, t.steps.map((s) => h('li', {}, s)))) : null,
     over && office.team.length ? field('Give it to', who) : null,
@@ -1709,7 +1918,7 @@ store.onChange.push(({ look }) => {
 setInterval(() => world.setLight(store.settings.look.light ?? 'day'), 5 * 60000); // follows the clock
 const command = composer($('command'), { label: 'Tell the office what you need, or type /' });
 command.addEventListener('focus', () => { if (office.chats.office?.length) $('log').hidden = false; });
-$('stage').addEventListener('pointerdown', (e) => { if (!e.target.closest('#front')) $('log').hidden = true; });
+$('stage').addEventListener('pointerdown', (e) => { if (!e.target.closest('#front')) { if ($('front').classList.contains('tall')) tall(false); $('log').hidden = true; } });
 for (const [id, sign, words, action] of [
   ['whole', ICON.whole, 'Whole office', () => { world.goHome(); if (open) show(tab); }],
   ['layout', ICON.plan, 'Layout', layoutDialog],
@@ -1724,7 +1933,21 @@ for (const [id, sign, words, action] of [
 }
 $('connect').addEventListener('click', () => openSettings('ai', 'claude'));
 $('usage').addEventListener('click', async () => { const u = await desk.usage(); if (!u.error) setSettings({ usage: u }); openSettings('usage'); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && open && !$('dialog').open) { world.goHome(); show(tab); } });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || $('dialog').open) return; if (full) setFull(false); else if (open) { world.goHome(); show(tab); } else if ($('front').classList.contains('tall')) tall(false); });
+/** The line between the office and the panel can be dragged. Two clicks bring back the usual width. */
+function widen(px) {
+  const size = Number(getComputedStyle(document.documentElement).getPropertyValue('--size')) || 1;
+  if (px) office.dock = Math.round(Math.min(innerWidth - 300, Math.max(320, px)));
+  else delete office.dock;
+  atItsEnd(() => { $('dock').style.width = office.dock ? `${office.dock / size}px` : ''; });
+  $('grip').setAttribute('aria-valuenow', $('dock').offsetWidth);
+}
+$('grip').addEventListener('pointerdown', (e) => { $('grip').setPointerCapture(e.pointerId); e.preventDefault(); });
+$('grip').addEventListener('pointermove', (e) => { if ($('grip').hasPointerCapture(e.pointerId)) widen(innerWidth - e.clientX); });
+$('grip').addEventListener('lostpointercapture', save);
+$('grip').addEventListener('dblclick', () => { widen(); save(); });
+$('grip').addEventListener('keydown', (e) => { const by = { ArrowLeft: 24, ArrowRight: -24 }[e.key]; if (by) { e.preventDefault(); widen($('dock').getBoundingClientRect().width + by); save(); } });
+widen(office.dock);
 renderDock();
 renderStrip();
 renderTalk('office');

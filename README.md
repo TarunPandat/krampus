@@ -42,7 +42,7 @@ The app opens in demo mode with a full office, so you can look around before con
 ## What you can do
 
 - **Talk to everyone.** Type or speak in the bar at the bottom: "Plan our product launch and write the emails". Work is divided up and lands on the board.
-- **Talk to one person.** Click anyone. Ask what they are working on, why, and who gave it to them. Tell them to bring you a coffee, go to HR, ask a colleague something or take a new task from their manager. They get up and do it.
+- **Talk to one person.** Click anyone. Drag the edge to make the chat wider, or open it in the full window. Ask what they are working on, why, and who gave it to them. Tell them to bring you a coffee, go to HR, ask a colleague something or take a new task from their manager. They get up and do it.
 - **Let them run it.** Write down what the company should reach, under Company, How it runs. When the board is empty the team looks at the goals and gives itself the next work. HR and managers hire on their own. Krampus also counts who has too much to do and who has had nothing for a day, and HR then moves work, hires, or lets people go, two at most at a time. You can bring everyone back, tick *Always keep them* for the ones you need, type `/staff` to have it checked now, or switch it off under Company. Everyday questions are settled inside the team. You set how many people and how many tasks a day are allowed, and you can switch it all off.
 - **Decide what is critical.** Paying, deleting for good, sending or publishing in your name, and changing the system come to you first. Say yes, say no, or ask why.
 - **Give them tools.** They have their own browser and folder, and can write code and run commands. Ask to see something they made and it opens on your screen. If you allow it they also see your screen and use other apps. Every tool has a rule: ask when it is critical, ask every time, never ask, or not allowed. On Linux, using other apps needs `xdotool` and an X11 session.
@@ -70,6 +70,7 @@ Open Settings, then AI. Claude is the main AI by default. Pick a second service 
 |---|---|---|
 | Claude | Yes, with a Claude Console account | Yes |
 | Claude plan, through your own Claude Code | In Claude Code | |
+| ChatGPT plan, through your own Codex | In Codex | |
 | ChatGPT Plus or Pro | Yes, uses your plan | |
 | OpenAI | | Yes |
 | OpenRouter (Claude, OpenAI, Qwen, Gemini and more) | Yes | Yes |
@@ -78,7 +79,9 @@ Open Settings, then AI. Claude is the main AI by default. Pick a second service 
 | Ollama, on your own computer | Not needed | Not needed |
 | Anything that speaks the OpenAI chat format | | Yes |
 
-**To use your Claude plan**, install [Claude Code](https://claude.com/claude-code), sign in there, and press Connect under Claude Code in the settings. Krampus then runs the Claude Code on your computer for every answer. It does not change Claude Code, never sees your sign-in, and leaves your own hooks and CLAUDE.md files out of the office. Your team and your own Claude Code share the limits of your plan, and a busy office can use them up; Settings, Usage shows what is left. If the plan belongs to your company, ask its admin first. Krampus is an independent project, not made or endorsed by Anthropic.
+**To use your Claude plan**, install [Claude Code](https://claude.com/claude-code), sign in there, and press Connect under Claude Code in the settings. Krampus then runs the Claude Code on your computer for every answer. A chat with one person is a real Claude Code session that stays open, with its tools, connectors, skills and commands, so it answers as fast and as well as in a terminal. Krampus does not change Claude Code, never sees your sign-in, and leaves your own hooks out of the office. Your team and your own Claude Code share the limits of your plan, and a busy office can use them up; Settings, Usage shows what is left. If the plan belongs to your company, ask its admin first. Krampus is an independent project, not made or endorsed by Anthropic.
+
+**To use Codex**, install it, sign in there, and press Connect under Codex in the settings. Chats, projects and code changes then work the same way. This part is new and has so far been tested with a stand-in for Codex only, so please report what does not work.
 
 **To use the Claude Console**, press Sign in with Claude Console, which bills for use. Max, Ultra and Team plans include monthly Console credits, which you can claim on claude.ai under Settings, Billing. The button opens your browser at the Claude Console. The first time, it also fetches Anthropic's small open-source sign-in program and checks that it is the published one. You can also set things up in a terminal before starting the app:
 
@@ -125,6 +128,17 @@ Every chat has the same box: the office, and each of your people.
 
 **They live here.** Ask for a burger and you get a burger, not a coffee. Ask for something the kitchen has never heard of and the AI works out what it looks like. Ask someone to dance, teach them a movement, or tell them to remember something: what they learned is under Company, and you can change it.
 
+## Projects and code
+
+Open a chat in the full window with the button at its top, or type `/full`. On the left are your chats with that person, and your projects.
+
+- **Your past chats.** The chats you had in Claude Code or Codex are listed by project. Open one and go on where you stopped. A chat that was used in the last ten minutes is continued as a copy, so that two windows do not write into the same one.
+- **Projects.** *Open a folder* adds one. Krampus asks before it opens a project for the first time, unless you already trust that folder in Claude Code. From then on your team can read and change the files in it, until you choose *Close project*.
+- **Changes** shows what is different since the last commit, file by file. Open a file to see its lines, or the whole file. Tick what belongs together, write what changed or let the person write it, and commit, or commit and push. You can also change the branch, start a new one, and get the latest from the server.
+- **Commands.** With Claude Code, its own commands are in the list after a slash as well: `/context`, `/compact`, `/code-review` and the rest. `/clear` starts a new chat, `/chats` lists the old ones, `/fork` goes on in a copy, `/diff` opens the changes.
+
+People also use Git themselves when you ask them to. A plain `git push` gets a second look first, like other commands. Anything that overwrites or deletes something on the server, such as a forced push, always comes to you.
+
 ## Voice
 
 Press the microphone or the waves and speak. Speech is turned into text on your computer by Whisper. The model, about 80 MB, is downloaded from Hugging Face the first time and then kept. Replies can be read aloud with the voices built into your system.
@@ -134,6 +148,7 @@ Press the microphone or the waves and speak. Speech is turned into text on your 
 - The office, chats, library and usage are saved in the app's own data folder on your computer.
 - Keys and sign-ins are encrypted with your system's key store.
 - What your agents need for a request, including parts of library documents, goes to the AI service you chose and nowhere else. There is no Krampus server and no tracking.
+- If Claude Code or Codex is connected, Krampus lists the chats you had there, and reads one when you open it. They stay where they are.
 - With Claude Code connected, your team can read what your connectors there give access to, such as mail and messages. What they read goes to Claude, and to the AI you chose. Settings, Connections switches this off, for one service or for all.
 - When an agent looks for a new skill, the few words it searches for go to skills.sh, the public collection. Set looking at websites to "Not allowed" under Settings, Tools and it stays at the skills you have.
 - Speech is turned into text on your computer, and files you attach stay in the office folder. What is in them goes to the AI you chose when somebody reads them.
@@ -152,7 +167,9 @@ No build step: the window loads plain ES modules.
 | Where | What |
 |---|---|
 | `src/main.js` | Window, saved data, the calls the page may make |
-| `src/ai.js`, `src/claudecode.js`, `src/brain.js` | Talking to AI services, running your Claude Code, and what each agent knows and can do |
+| `src/ai.js`, `src/brain.js` | Talking to AI services, and what each agent knows and can do |
+| `src/claudecode.js`, `src/codex.js`, `src/threads.js`, `src/chats.js` | Running your Claude Code or Codex, keeping a chat open, and finding past ones |
+| `src/git.js` | What changed in a project, commits and branches |
 | `src/library.js`, `src/usage.js`, `src/signin.js` | Documents, cost and limits, browser sign-ins |
 | `src/rules.js` | What is critical, and who has to say yes |
 | `src/hands.js`, `src/workspace.js`, `src/shell.js`, `src/browser.js`, `src/screen.js` | Files, commands, the agents' browser, your screen |
@@ -161,6 +178,7 @@ No build step: the window loads plain ES modules.
 | `app/sim.js` | What everyone does all day: walking, breaks, errands |
 | `app/world.js`, `app/furniture.js`, `app/human.js`, `app/robot.js` | The 3D office |
 | `app/app.js` | Panels, chat, tasks, and how the team runs itself |
+| `app/chats.js`, `app/threads.js`, `app/changes.js`, `app/diff.js` | The list of chats and projects, and the code changes |
 | `app/company.js`, `app/settings.js`, `app/tools.js` | The Company and Settings screens |
 
 ```bash

@@ -47,6 +47,17 @@ export async function check({ page, files, browser }) {
       await see('/^11 /.test(document.querySelector("#count").textContent)', 'The goodbye');
       return see('[...document.querySelectorAll("#dock .msg.agent:not(.draft)")].at(-1)?.innerText.match(/^Raju left the company/)?.[0]', 'The answer');
     },
+    'a chat fills the window, with your chats and the code changes': async () => {
+      const press = (words) => page.executeJavaScript(`[...document.querySelectorAll('#dock button')].find((b) => (b.textContent + b.title).includes(${JSON.stringify(words)})).click()`, true);
+      await press('Full screen');
+      await see('document.querySelectorAll(".chatrow").length === 1', 'The chat with Lena');
+      await press('New chat');
+      await see('document.querySelectorAll(".chatrow").length === 2 && !document.querySelector("#talk .msg.boss")', 'The new chat');
+      await press('Changes');
+      await see('/Git is not used in this folder yet/.test(document.querySelector(".changes").innerText)', 'The changes');
+      await press('Leave full screen');
+      await see('!document.body.classList.contains("full") && !document.querySelector(".chats")', 'The office');
+    },
     'the chat box lists what can follow a /': async () => `${await see(`(() => {
       const t = document.querySelector('#command textarea'); t.value = '/'; t.dispatchEvent(new Event('input'));
       const n = document.querySelectorAll('#command .menu [role=option]').length; t.value = ''; t.dispatchEvent(new Event('input')); return n;

@@ -15,10 +15,10 @@ import { end, shellPath } from './shell.js';
 
 const win = process.platform === 'win32';
 const born = { ...process.env }; // as the computer gave it. Krampus points ANTHROPIC_CONFIG_DIR at its own sign-in later, which is not Claude Code's business
-const surroundings = async (extra) => ({ ...born, PATH: await shellPath(), ...extra });
+export const surroundings = async (extra) => ({ ...born, PATH: await shellPath(), ...extra });
 
 /** Something only the boss can put right, in words for them. A backup may take over. */
-const plain = (message) => Object.assign(new Error(message), { plain: true });
+export const plain = (message) => Object.assign(new Error(message), { plain: true });
 const SIGN_IN = 'Claude Code is not signed in. Open a terminal, type claude, sign in there, then try again.';
 const TROUBLE = { // the rest Claude Code explains well enough itself, such as when a plan's limit resets
   authentication_failed: SIGN_IN,
@@ -27,14 +27,14 @@ const TROUBLE = { // the rest Claude Code explains well enough itself, such as w
   server_error: 'Claude is down right now. Try again soon.',
 };
 
-/** Windows cannot start npm's claude.cmd without a shell, so the program behind it is used. */
-async function find() {
-  const names = win ? ['claude.exe', 'node_modules/@anthropic-ai/claude-code/bin/claude.exe'] : ['claude'];
+const CLAUDE = win ? ['claude.exe', 'node_modules/@anthropic-ai/claude-code/bin/claude.exe'] : ['claude']; // Windows cannot start npm's claude.cmd without a shell, so the program behind it is used
+/** Where a program is that its owner installed. missing: what to say when it is nowhere. */
+export async function find(names = CLAUDE, missing = 'Claude Code is not installed on this computer. Get it at claude.com/claude-code, sign in there, then try again.') {
   const folders = [...(await shellPath()).split(path.delimiter), path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.claude', 'local')];
   for (const folder of folders.filter(path.isAbsolute)) {
     for (const name of names) if (await stat(path.join(folder, name)).then((s) => s.isFile(), () => false)) return path.join(folder, name);
   }
-  throw plain('Claude Code is not installed on this computer. Get it at claude.com/claude-code, sign in there, then try again.');
+  throw plain(missing);
 }
 const program = async (link) => link.start ?? [await find()]; // tests start something else
 
@@ -49,7 +49,7 @@ export async function checkClaudeCode(link) {
 }
 
 /** Offers one job's tools to one Claude Code: a small MCP server, on this computer only, with a password for the occasion. */
-async function offer(tools, use) {
+export async function offer(tools, use) {
   const password = randomUUID();
   const answers = {
     initialize: ({ protocolVersion }) => ({ protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'krampus', version: '1' } }),
@@ -73,13 +73,14 @@ async function offer(tools, use) {
   return { password, address: `http://127.0.0.1:${server.address().port}/`, close: () => { server.close(); server.closeAllConnections(); } };
 }
 
-/** It takes one message, so what was said before goes in front. The lead also keeps a message that starts with / from being taken for a command. */
-function prompt(messages) {
+/** One message that also tells what was said before. Its lead keeps a message that starts with / from being taken for a command. */
+export function asOne(messages) {
   const before = messages.slice(0, -1).map((m) => (m.role === 'assistant' ? `<you>\n${m.content}\n</you>` : `<them>\n${m.content}\n</them>`)).join('\n');
-  const [{ content }] = convert(messages.slice(-1), forClaude);
-  const lead = { type: 'text', text: before ? `What was said before:\n\n${before}\n\nAnswer what comes now:` : 'Answer this:' };
-  return { type: 'user', message: { role: 'user', content: [lead, ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content)] } };
+  const { content } = messages.at(-1);
+  return [{ type: 'text', text: before ? `What was said before:\n\n${before}\n\nAnswer what comes now:` : 'Answer this:' }, ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content)];
 }
+/** A message as Claude Code reads it, on a line of its own. */
+const line = (parts) => `${JSON.stringify({ type: 'user', message: { role: 'user', content: convert([{ role: 'user', content: parts }], forClaude)[0].content } })}\n`;
 
 /** What "claude mcp list" prints, a line for each. The name stays as it is, since Claude Code knows it by that. */
 export const listed = (text) => text.split('\n').map((l) => /^(.+?): (.+?) - [^\w\s] (.+)$/.exec(l.trim())).filter(Boolean).map(([, name, at, said]) => ({
@@ -102,7 +103,7 @@ export async function claudeServices(link) {
 }
 
 const MAY = { name: 'may', description: 'Says whether a tool may be used. Claude Code asks this by itself.', schema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' } }, required: ['tool_name', 'input'] } };
-const plainName = (name) => name.replace(/[^\w-]/g, '_').replace(/_+/g, '_'); // as in the names of its tools
+export const plainName = (name) => name.replace(/[^\w-]/g, '_').replace(/_+/g, '_'); // as in the names of its tools
 /**
  * Has Claude Code do one thing with one of those services, under its owner's sign-in there.
  * others are kept out. may(tool, input) is asked before every step and throws when it must not happen.
@@ -126,7 +127,85 @@ Now it is ${new Date().toString()}.`;
   return ask().catch((err) => { if (err.away) return ask(); throw err; }); // nothing was done yet, and it may only have looked signed out
 }
 
+const parsed = (line) => { try { return JSON.parse(line); } catch { return null; } };
+const NO_DESK = 'Claude Code could not use the office’s tools. Your organization’s Claude Code settings may not allow it.';
+const endedEarly = (complaint) => plain(/unknown option/.test(complaint) ? 'Your Claude Code is too old for Krampus. Run “claude update” in a terminal, then try again.' : `Claude Code stopped before finishing. ${complaint.trim()}`.trim());
+
+export const first = (text, most = 70) => { const line = String(text ?? '').trim().split('\n')[0]; return line.length > most ? `${line.slice(0, most)}…` : line; };
+/** What one of Claude Code's own tools does, in a few words. Empty for what nobody needs to see. */
+export function doing(name, i = {}) {
+  const file = path.basename(String(i.file_path ?? i.notebook_path ?? i.path ?? '').replaceAll('\\', '/'));
+  const [, service, tool] = /^mcp__(.+?)__(.+)$/.exec(name) ?? [];
+  if (service) return service === 'krampus' ? '' : `${service.replace(/^claude_ai_|^plugin_[^_]+_/, '').replaceAll('_', ' ')}: ${first(tool.replaceAll('_', ' '), 50)}`; // the office tells about its own tools itself
+  switch (name) {
+    case 'Read': return `Reading ${file}`;
+    case 'Write': return `Writing ${file}`;
+    case 'Edit': case 'NotebookEdit': return `Changing ${file}`;
+    case 'Bash': case 'PowerShell': {
+      const command = String(i.command ?? '').replace(/^\s*cd ("[^"]*"|'[^']*'|\S+) *(&&|;) */, '');
+      return i.description ? `${first(i.description, 45)}: ${first(command, 38)}` : `Running ${first(command)}`;
+    }
+    case 'Grep': case 'Glob': return `Searching for “${first(i.pattern, 50)}”`;
+    case 'WebSearch': return `Searching the web${i.query ? ` for “${first(i.query, 50)}”` : ''}`;
+    case 'WebFetch': return `Opening ${first(i.url, 60)}`;
+    case 'Skill': return `Using the skill ${first(i.skill, 50)}`;
+    case 'Agent': case 'Task': return `Sending a helper: ${first(i.description, 50)}`;
+    case 'TodoWrite': case 'TaskCreate': case 'TaskUpdate': case 'TaskList': case 'TaskGet': case 'ToolSearch': case 'StructuredOutput': return '';
+    default: return `Using ${first(name, 50)}`;
+  }
+}
+/** Follows one answer as Claude Code prints it: passes on words, steps and use, and says what came of it. all: also what it said between its steps, as in a terminal. */
+function follow(link, { schema, all, onText, onStep, onUsage, onLimits }) {
+  let code;
+  let model = link.model;
+  let plan = false;
+  let turns = 0;
+  let form = false;
+  let said = ''; // all of it
+  const changed = new Set(); // files it wrote to
+  return {
+    changed,
+    hear(e) {
+      const helper = !!e.parent_tool_use_id; // somebody it sent off. Their words are not the answer
+      if (e.type === 'system' && e.subtype === 'init') plan = e.apiKeySource === 'none'; // ponytail: also true for Amazon and Google accounts, whose cost then shows as covered
+      else if (e.type === 'stream_event') {
+        const { type, message, content_block: block, delta, usage: u } = e.event;
+        if (type === 'message_start') {
+          model = message.model ?? model;
+          if (!helper && turns++) { if (!all) onText('', true); else if (said && !said.endsWith('\n\n')) { said += '\n\n'; onText('\n\n'); } }
+        }
+        if (type === 'content_block_start') form = block.name === 'StructuredOutput'; // how it fills in the schema
+        if (type === 'content_block_delta' && delta.type === 'text_delta' && !schema && !helper) { said += delta.text; onText(delta.text); }
+        if (type === 'content_block_delta' && delta.type === 'input_json_delta' && form) onText(delta.partial_json);
+        if (type === 'message_delta' && u) onUsage({ provider: link.id, model, input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), output: u.output_tokens ?? 0, ...(plan ? { cost: null, plan } : { cost: claudeCost(model, u) }) });
+      } else if (e.type === 'rate_limit_event') {
+        const left = (w) => w && { limit: 100, remaining: Math.round(100 - w.utilization * 100), reset: w.resetsAt * 1000 };
+        const w = e.rate_limit_info?.unifiedWindows;
+        if (w) onLimits(link.id, { session: left(w.five_hour), week: left(w.seven_day), at: Date.now() });
+      } else if (e.type === 'assistant') {
+        code = e.error ?? code;
+        for (const b of [e.message?.content ?? []].flat()) {
+          if (b.type !== 'tool_use') continue;
+          const step = doing(b.name, b.input);
+          if (step) onStep(step);
+          if (['Edit', 'Write', 'NotebookEdit'].includes(b.name)) changed.add(b.input.file_path ?? b.input.notebook_path);
+        }
+      }
+    },
+    answer(result) {
+      if (result.subtype === 'error_max_turns') throw new Error(TOO_MANY);
+      if (result.is_error) throw plain(TROUBLE[code] ?? `Claude Code: ${result.result || result.errors?.join(' ') || 'something went wrong. Try again.'}`);
+      if (result.stop_reason === 'refusal') throw new Error('Claude declined this request. Try wording it differently.');
+      if (schema && !result.structured_output) throw new Error('Claude could not produce a usable plan. Try again.');
+      const text = (all && said.trim()) || result.result; // its own commands answer without saying it first
+      if (!schema && !text?.trim()) throw new Error('Claude sent back an empty answer. Try again.');
+      return schema ? result.structured_output : text;
+    },
+  };
+}
+
 const DAY = 86_400_000;
+const withDesk = (desk, extra) => ['--mcp-config', JSON.stringify({ mcpServers: { krampus: { type: 'http', url: desk.address, headers: { Authorization: 'Bearer ${KRAMPUS_PASSWORD}' }, timeout: DAY, ...extra } } })];
 // Claude Code offers a temporary folder of its own. To Krampus that is a place outside the office, so the boss would be asked about it.
 const NO_SCRATCHPAD = 'If you are told about a scratchpad folder, do not use it. Put temporary files in a folder called tmp inside your own folder, and use paths relative to your own folder in commands.';
 /** use(name, input) runs one of the tools. link.folder is an empty folder to work in. service: let it use this one of its own, and ask the tool "may" each time. */
@@ -158,7 +237,7 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
       '--setting-sources', 'user', '--disable-slash-commands', '--settings', JSON.stringify({
         disableAllHooks: true, ...(service && { deniedMcpServers: service.others.map((serverName) => ({ serverName })), permissions: { ask: [`mcp__${plainName(service.name)}`] } }), // even if they allowed it for themselves
       }),
-      ...(desk ? ['--mcp-config', JSON.stringify({ mcpServers: { krampus: { type: 'http', url: desk.address, headers: { Authorization: 'Bearer ${KRAMPUS_PASSWORD}' }, timeout: DAY } } })] : []),
+      ...(desk ? withDesk(desk) : []),
       ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
     ], { cwd: link.folder, env, detached: !win, windowsHide: true });
     signal?.addEventListener('abort', stop, { once: true });
@@ -166,52 +245,27 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
     child.stderr.setEncoding('utf8').on('data', (d) => { complaint = (complaint + d).slice(-1000); });
     gone = new Promise((done) => { child.on('close', done).on('error', (err) => { complaint = err.message; done(); }); });
     child.stdin.on('error', () => {}); // it ended early, which shows below
-    child.stdin.end(`${JSON.stringify(prompt(messages))}\n`);
+    child.stdin.end(line(asOne(messages)));
 
+    const told = follow(link, { schema, onText, onStep, onUsage, onLimits });
     let result;
-    let code;
-    let model = link.model;
-    let plan = false;
-    let turns = 0;
-    let form = false;
-    for await (const line of readline.createInterface({ input: child.stdout })) {
-      let e;
-      try { e = JSON.parse(line); } catch { continue; }
-      if (e.type === 'system' && e.subtype === 'init') {
-        plan = e.apiKeySource === 'none'; // ponytail: also true for Amazon and Google accounts, whose cost then shows as covered
+    for await (const printed of readline.createInterface({ input: child.stdout })) {
+      const e = parsed(printed);
+      if (e?.type === 'system' && e.subtype === 'init') {
         const state = e.mcp_servers?.find((s) => s.name === 'krampus')?.status;
-        if (desk && !['connected', 'pending'].includes(state)) throw plain('Claude Code could not use the office’s tools. Your organization’s Claude Code settings may not allow it.');
+        if (desk && !['connected', 'pending'].includes(state)) throw plain(NO_DESK);
         const other = service && e.mcp_servers?.find((s) => s.name === service.name)?.status;
         if (service && !['connected', 'pending'].includes(other)) {
           throw Object.assign(plain(other === 'needs-auth' ? `${service.name} needs the boss to sign in again, in Claude Code with /mcp or at https://claude.ai/customize/connectors.` : `${service.name} did not answer. Try again, or look at it in Claude Code with /mcp.`), { away: true });
         }
-      } else if (e.type === 'stream_event') {
-        const { type, message, content_block: block, delta, usage: u } = e.event;
-        if (type === 'message_start') {
-          model = message.model ?? model;
-          if (turns++) onText('', true);
-        }
-        if (type === 'content_block_start' && block.name === 'WebSearch') onStep('Searching the web');
-        if (type === 'content_block_start') form = block.name === 'StructuredOutput'; // how it fills in the schema
-        if (type === 'content_block_delta' && delta.type === 'text_delta' && !schema) onText(delta.text);
-        if (type === 'content_block_delta' && delta.type === 'input_json_delta' && form) onText(delta.partial_json);
-        if (type === 'message_delta' && u) onUsage({ provider: link.id, model, input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), output: u.output_tokens ?? 0, ...(plan ? { cost: null, plan } : { cost: claudeCost(model, u) }) });
-      } else if (e.type === 'rate_limit_event') {
-        const left = (w) => w && { limit: 100, remaining: Math.round(100 - w.utilization * 100), reset: w.resetsAt * 1000 };
-        const w = e.rate_limit_info?.unifiedWindows;
-        if (w) onLimits(link.id, { session: left(w.five_hour), week: left(w.seven_day), at: Date.now() });
-      } else if (e.type === 'assistant') code = e.error ?? code;
-      else if (e.type === 'result') result = e;
+      }
+      if (e) told.hear(e);
+      if (e?.type === 'result') result = e;
     }
     await gone;
     signal?.throwIfAborted();
-    if (!result) throw plain(/unknown option/.test(complaint) ? 'Your Claude Code is too old for Krampus. Run “claude update” in a terminal, then try again.' : `Claude Code stopped before finishing. ${complaint.trim()}`.trim());
-    if (result.subtype === 'error_max_turns') throw new Error(TOO_MANY);
-    if (result.is_error) throw plain(TROUBLE[code] ?? `Claude Code: ${result.result || result.errors?.join(' ') || 'something went wrong. Try again.'}`);
-    if (result.stop_reason === 'refusal') throw new Error('Claude declined this request. Try wording it differently.');
-    if (schema && !result.structured_output) throw new Error('Claude could not produce a usable plan. Try again.');
-    if (!schema && !result.result?.trim()) throw new Error('Claude sent back an empty answer. Try again.');
-    return schema ? result.structured_output : result.result;
+    if (!result) throw endedEarly(complaint);
+    return told.answer(result);
   } finally {
     signal?.removeEventListener('abort', stop);
     if (child?.pid) end(child);
@@ -219,4 +273,98 @@ export async function runClaudeCode(link, { system, messages, tools = [], search
     desk?.close();
     await rm(rules, { force: true });
   }
+}
+
+/**
+ * A Claude Code that stays open for one person, as its owner has it: its own tools, their connectors, MCP servers, skills, project rules and memory.
+ * Only their hooks stay out, which are meant for their own terminal. about: {
+ *   folder: where it works, dirs: more folders, system: who they are here, tools: what the office adds, use(name, input): runs those,
+ *   resume: the session to go on with, fork: as a copy, keep: whether the chat is saved, rules: { ask, deny } for its own tools, without: services to leave out,
+ *   alone: without what its owner added to it }
+ */
+export class OpenClaudeCode {
+  over = false;
+  complaint = '';
+  commands = []; // what can follow a /: { name, words, arg }. Known once ready has resolved
+
+  constructor(link, about) { Object.assign(this, { link, about, session: about.resume }); }
+
+  async start() {
+    const { link, about } = this;
+    const [file, ...args] = await program(link);
+    await mkdir(link.folder, { recursive: true, mode: 0o700 });
+    this.said = path.join(link.folder, `${randomUUID()}.txt`); // too long for a command line on Windows
+    await writeFile(this.said, about.system, { mode: 0o600 });
+    this.desk = await offer([...about.tools, MAY], about.use);
+    const env = await surroundings({
+      KRAMPUS_PASSWORD: this.desk.password, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0', // the boss may take a while to answer
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', // an answer is finished when it is finished. What should go on running is started with start_program
+    });
+    this.child = spawn(file, [
+      ...args, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+      '--model', link.model, ...(link.effort ? ['--effort', link.effort] : []), '--append-system-prompt-file', this.said,
+      '--permission-mode', 'auto', '--permission-prompt-tool', 'mcp__krampus__may', '--allowedTools', 'mcp__krampus',
+      '--disallowedTools', 'AskUserQuestion,EnterPlanMode,ExitPlanMode', // these need a terminal. In a chat they simply ask
+      '--settings', JSON.stringify({ disableAllHooks: true, permissions: about.rules, ...(about.without?.length && { deniedMcpServers: about.without.map((serverName) => ({ serverName })) }) }),
+      ...withDesk(this.desk, { alwaysLoad: true }),
+      ...(about.dirs?.length ? ['--add-dir', ...about.dirs] : []),
+      ...(about.resume ? ['--resume', about.resume, ...(about.fork ? ['--fork-session'] : [])] : []),
+      ...(about.keep ? [] : ['--no-session-persistence']),
+      ...(about.alone ? ['--strict-mcp-config', '--disable-slash-commands'] : []),
+    ], { cwd: about.folder, env, detached: !win, windowsHide: true });
+    const { child } = this;
+    child.stderr.setEncoding('utf8').on('data', (d) => { this.complaint = (this.complaint + d).slice(-1000); });
+    child.stdin.on('error', () => {}); // it ended early, which shows below
+    this.control('initialize'); // so that it gets everything ready now, and tells which commands it has
+    let told;
+    this.ready = new Promise((done) => { told = done; });
+    this.gone = new Promise((done) => { child.on('close', done).on('error', (err) => { this.complaint = err.message; done(); }); }).then(async () => {
+      this.over = true;
+      told();
+      this.desk.close();
+      await rm(this.said, { force: true });
+      this.turn?.fail(endedEarly(this.complaint));
+    });
+    readline.createInterface({ input: child.stdout }).on('line', (printed) => {
+      const e = parsed(printed);
+      if (!e) return;
+      if (e.type === 'system' && e.subtype === 'init') {
+        this.auto = e.permissionMode === 'auto';
+        if (!['connected', 'pending'].includes(e.mcp_servers?.find((s) => s.name === 'krampus')?.status)) this.turn?.fail(plain(NO_DESK));
+      }
+      const has = e.type === 'control_response' && e.response?.response?.commands;
+      if (has) { this.commands = has.map(({ name, description = '', argumentHint = '' }) => ({ name, words: description, arg: argumentHint })); told(); }
+      if (e.type !== 'control_response') this.session = e.session_id ?? this.session;
+      this.turn?.hear(e);
+    });
+    return this;
+  }
+
+  /** The same line its own SDK uses for everything that is not a message. */
+  control(subtype) { this.child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: randomUUID(), request: { subtype } })}\n`); }
+  /** The saved chat it should go on with is not there any more. */
+  get lost() { return this.over && /No conversation found/i.test(this.complaint); }
+
+  /** Says something and resolves with { text, changed } once it has been answered. */
+  async ask(parts, { signal, ...io }) {
+    const told = follow(this.link, { ...io, all: this.about.keep });
+    const stop = () => { this.control('interrupt'); this.late = setTimeout(() => this.close(), 4000); }; // ends the answer, not the chat
+    try {
+      signal?.throwIfAborted();
+      const result = await new Promise((done, fail) => {
+        this.turn = { fail, hear(e) { told.hear(e); if (e.type === 'result') done(e); } };
+        if (this.over) return fail(endedEarly(this.complaint));
+        signal?.addEventListener('abort', stop, { once: true });
+        this.child.stdin.write(line(parts));
+      });
+      signal?.throwIfAborted();
+      return { text: told.answer(result), changed: [...told.changed] };
+    } finally {
+      clearTimeout(this.late);
+      signal?.removeEventListener('abort', stop);
+      this.turn = null;
+    }
+  }
+
+  close() { if (!this.over && this.child?.pid) end(this.child); return this.gone; }
 }

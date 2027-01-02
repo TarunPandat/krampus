@@ -23,7 +23,13 @@ export const COMMANDS = [
   { name: 'add-dir', also: ['share'], words: 'Share a folder on this computer with them' },
   { name: 'todos', also: ['board', 'work'], words: 'The board with all tasks' },
   { name: 'stop', also: ['cancel'], words: 'Stop what they are doing' },
-  { name: 'clear', also: ['reset', 'new'], words: 'Empty this chat' },
+  { name: 'clear', also: ['reset', 'new'], words: 'Start a new chat. This one stays under Chats' },
+  { name: 'chats', also: ['resume', 'continue', 'projects', 'sessions'], words: 'Your chats and projects, also those of Claude Code and Codex' },
+  { name: 'changes', also: ['diff', 'git'], words: 'What changed in the code, to commit and push' },
+  { name: 'commit', also: [], words: 'Have the changes committed', arg: 'and push' },
+  { name: 'fork', also: ['branch'], words: 'Go on in a copy of this chat' },
+  { name: 'rename', also: [], words: 'Give this chat a name', arg: 'name' },
+  { name: 'full', also: ['fullscreen', 'focus'], words: 'This chat in full screen, and back' },
   { name: 'copy', also: [], words: 'Copy the last answer' },
   { name: 'export', also: [], words: 'Copy this whole chat' },
   { name: 'voice', also: ['speak'], words: 'Talk with them live' },
@@ -32,11 +38,11 @@ export const COMMANDS = [
   { name: 'login', also: ['logout', 'setup'], words: 'Sign in to an AI, or out of one' },
 ];
 /** Commands of Claude Code that have no place here, and why. */
-const KEPT = 'Every chat is kept. Click a person to go on where you left off.';
-const SHORT = 'Chats stay short by themselves: only the last 30 lines go to the AI.';
+const UNDO = 'Say it in the chat: “undo your last change”. What changed in the code is under /changes.';
+const SHORT = 'Only for people who think with Claude Code. For everyone else chats stay short by themselves.';
 const TERMINAL = 'That one is for Claude Code’s terminal, and Krampus has no terminal.';
 export const ELSEWHERE = {
-  resume: KEPT, continue: KEPT, rewind: KEPT, checkpoint: KEPT, fork: KEPT, branch: KEPT, rename: KEPT, compact: SHORT, context: SHORT,
+  rewind: UNDO, checkpoint: UNDO, undo: UNDO, compact: SHORT, context: SHORT,
   ...Object.fromEntries(['hooks', 'statusline', 'vim', 'ide', 'terminal-setup', 'keybindings', 'output-style', 'fast', 'bug', 'feedback', 'release-notes', 'upgrade', 'remote-control', 'install-github-app', 'install-slack-app', 'exit', 'quit'].map((k) => [k, TERMINAL])),
 };
 

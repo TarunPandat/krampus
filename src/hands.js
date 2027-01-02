@@ -1,6 +1,7 @@
 // Everything an agent can do outside the office: files, commands, a browser, the screen, connected services, skills.
 import { stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { onlyReads } from './mcp.js';
 import { critical } from './rules.js';
 import { readProgram, runCommand, startProgram, stopProgram } from './shell.js';
 
@@ -192,6 +193,26 @@ export function hands({ me, files, gate, rules, signal, browser, screen, connect
     });
   }
   return [...tools, ...(connections?.tools(me, gate, signal) ?? [])];
+}
+
+/** What Claude Code or Codex wants to do with a tool of its own, for the gate. kind: the rule it falls under, or 'service' with the name of its server. */
+export function wants(tool, i = {}, folder) {
+  const named = i.paths ?? [i.file_path ?? i.notebook_path ?? i.path ?? ''].map(String);
+  const file = named.join(', ');
+  const [, server, name] = /^mcp__(.+?)__(.+)$/.exec(tool) ?? [];
+  const save = (what, detail) => ({ kind: 'change', files: named, key: `change:${folder}`, all: `changes in ${folder}`, what: `${what} ${file}`, detail: cut(detail), diff: true, critical: named.some(critical.file) });
+  if (server) {
+    const what = name.replace(/[_-]+/g, ' ');
+    return { kind: 'service', server, key: `own:${server}/${name}`, all: `“${what}”`, what: `Use ${server.replace(/^claude_ai_/, '').replaceAll('_', ' ')}: ${what}`, detail: Object.keys(i).length ? JSON.stringify(i, null, 2) : '', critical: critical.tool({ name, reads: onlyReads(name) }) };
+  }
+  if (tool === 'Write') return save('Save', signed('+', i.content ?? ''));
+  if (tool === 'Edit') return save('Change', `${signed('-', i.old_string ?? '')}\n${signed('+', i.new_string ?? '')}`);
+  if (tool === 'NotebookEdit') return save('Change', signed('+', i.new_source ?? ''));
+  if (tool === 'Patch') return save('Change', i.diff ?? '');
+  if (i.command) return { kind: 'run', key: `run:${folder}:${i.command}`, all: 'this same command', what: `Run a command in ${folder}`, detail: i.command, critical: critical.command(i.command) };
+  if (URL.canParse(i.url)) return { kind: 'browse', key: `browse:${new URL(i.url).host}`, all: `pages on ${new URL(i.url).host}`, what: `Open a page on ${new URL(i.url).host}`, detail: i.url, critical: critical.page(i.url) };
+  if (tool === 'WebSearch') return { kind: 'browse', key: 'search', all: 'searching the web', what: 'Search the web', detail: i.query ?? '', critical: false };
+  return { kind: 'run', key: `own:${tool}:${file}`, all: `${tool} here`, what: `Use ${tool}${file && ` on ${file}`}`, detail: JSON.stringify(i, null, 2), critical: null };
 }
 
 /** What to tell agents about all this. A scope is only named when not everyone has the thing. */

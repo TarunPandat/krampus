@@ -5,6 +5,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { checkClaudeCode, runClaudeCode } from './claudecode.js';
+import { codexModels, runCodex } from './codex.js';
 
 export const PROVIDERS = [
   {
@@ -15,6 +16,10 @@ export const PROVIDERS = [
   {
     id: 'claudecode', name: 'Claude Code', program: true, keyless: true, models: ['sonnet', 'opus', 'haiku', 'fable'], usageUrl: 'https://claude.ai/settings/usage',
     hint: 'Uses your Claude plan. Krampus runs the Claude Code that you installed on this computer and signed in to yourself, and never sees that sign-in. Your team and your own Claude Code share the plan’s limits. With a company plan, ask your admin first.',
+  },
+  {
+    id: 'codex', name: 'Codex', program: true, keyless: true, models: [], usageUrl: 'https://chatgpt.com/codex/settings/usage',
+    hint: 'Uses your ChatGPT plan, or the key Codex is set up with. Krampus runs the Codex that you installed on this computer and signed in to yourself, and never sees that sign-in.',
   },
   {
     id: 'chatgpt', name: 'ChatGPT', signIn: 'Continue with ChatGPT', signInOnly: true, baseURL: 'https://api.openai.com/v1', usageUrl: 'https://chatgpt.com/settings/usage',
@@ -56,6 +61,7 @@ async function client(link) {
 
 /** Lists models as { id, name }. Doubles as the check that a key works. */
 export async function listModels(link) {
+  if (link.id === 'codex') return codexModels(link);
   if (link.id === 'claudecode') {
     await checkClaudeCode(link);
     return PROVIDERS.find((p) => p.id === link.id).models.map((id) => ({ id, name: `Claude ${id[0].toUpperCase()}${id.slice(1)}, newest` })); // it always runs the newest of each
@@ -151,7 +157,7 @@ export function invalid({ required = [], properties = {} }, input) {
   return [...new Set([...required.filter((k) => input[k] === undefined), ...wrong])];
 }
 /** A tool answers with text, or with { text, images: [{ media, data }] }. */
-async function useTool(tools, name, input, onStep) {
+export async function useTool(tools, name, input, onStep) {
   const tool = tools.find((t) => t.name === name);
   const missing = tool ? invalid(tool.schema, input) : [];
   if (!tool || missing.length) return { error: true, text: tool ? `Missing or invalid: ${missing.join(', ')}` : `No tool called ${name}` };
@@ -409,6 +415,7 @@ async function runResponses(link, opts) {
 }
 
 const claudeCode = (link, opts) => runClaudeCode(link, opts, (name, input) => useTool(opts.tools, name, input, opts.onStep));
+const codex = (link, opts) => runCodex(link, opts, (name, input) => useTool(opts.tools, name, input, opts.onStep));
 
 /** What is said in "reply", the first field of a form, while the rest of the form is still being written. */
 export function spoken(json) {
@@ -435,11 +442,13 @@ function onlySpoken(onText) {
  * onText(delta, reset): reset means "forget the text so far, a new answer starts". With a schema it gets the words of "reply".
  */
 export async function run(links, job) {
-  const opts = { onText() {}, onStep() {}, onUsage() {}, onLimits() {}, onBroke() {}, ...job };
+  const { own, ...opts } = { onText() {}, onStep() {}, onUsage() {}, onLimits() {}, onBroke() {}, ...job }; // own: what a program that stays open for this chat answers, or null when it is busy
   if (opts.schema) opts.onText = onlySpoken(opts.onText);
   for (const [i, link] of links.entries()) {
     try {
-      const how = link.id === 'claude' ? runClaude : link.id === 'claudecode' ? claudeCode : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;
+      const said = link.folder && await own?.(link, opts);
+      if (said) return { ...said, via: link.name };
+      const how = link.id === 'claude' ? runClaude : link.id === 'claudecode' ? claudeCode : link.id === 'codex' ? codex : ['chatgpt', 'openai'].includes(link.id) ? runResponses : runCompatible;
       return { result: await how(link, opts), via: link.name };
     } catch (err) {
       const why = explain(err, link.name);

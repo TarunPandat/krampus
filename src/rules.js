@@ -20,7 +20,7 @@ export const SECRET = /(^|[/\s"'=])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|
 const ALWAYS_ASK = [
   /\b(sudo|doas|runas|su)\b/, /\b(mkfs\S*|fdisk|diskutil|diskpart|dd|shutdown|reboot|halt)\b/, // the system itself
   /\brm\s(?=.*\s?-\w*[rR])(?=.*\s["']?([/~*$]|\.\.|\.\/?["']?(\s|$)))/, /\bfind\b.*\s-(delete|exec)\b/, /\b(del|erase|rd|rmdir)\s+\/[sq]/i, /\bremove-item\b/i, /\bshred\b/,
-  /\bgit\s+(\S+\s+)*?(push|clean|filter-branch)\b/, /\bgit\s+(\S+\s+)*?reset\s+.*--hard/, /\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)/, // work that cannot be got back, or goes out
+  /\bgit\s+(\S+\s+)*?(clean|filter-branch)\b/, /\bgit\s+(\S+\s+)*?push\b.*(\s-\w*[fd]|\s--(force|delete|mirror|prune|all|tags)|\s\+|\s:)/, /\bgit\s+(\S+\s+)*?reset\s+.*--hard/, /\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)/, // work that cannot be got back, or goes out
   /\b(npm|pnpm|yarn|bun|cargo|poetry)\s+publish\b/, /\b(twine\s+upload|gem\s+push|docker\s+push)\b/, /\bgh\s+.*\b(create|delete|merge|close|edit|comment|upload)\b/, /\b(vercel|netlify|fly|heroku|firebase|wrangler|terraform|kubectl|aws|gcloud|az)\b/,
   /\b(curl|wget|iwr|irm|invoke-\w+)\b.*(\s(-d|-F|-T|-X|--data\S*|--form\S*|--upload-file|--request|--post\S*|--method|-Method|-Body)\b|\|)/i, /\b(ssh|scp|sftp|rsync|nc|ncat|telnet|ftp)\b/, /\|\s*(sudo\s+)?(ba|z|da)?sh\b/, /\bbase64\b.*(-d|--decode)/, // out to other computers, or code from them
   /\b(crontab|launchctl|systemctl|schtasks|netsh|osascript|defaults\s+write|reg\s+(add|delete)|security\s|set-executionpolicy)\b/i, /\bchown\b|\bchmod\s+-R/,
