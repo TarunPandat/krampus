@@ -21,9 +21,9 @@ const stand = (name) => [process.execPath, path.join(import.meta.dirname, name)]
 
 /** A chat with either of them, as main.js sets it up. */
 async function talk(t, id, file) {
-  const folder = await tmp(t);
   const threads = new Threads();
-  t.after(() => threads.closeAll());
+  t.after(() => threads.closeAll()); // first, because Windows keeps a folder that a program is still working in
+  const folder = await tmp(t);
   const link = { id, name: id, model: 'big', folder: path.join(folder, 'own'), start: stand(file) };
   await fs.mkdir(link.folder);
   const asked = [];
