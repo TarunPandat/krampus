@@ -133,7 +133,7 @@ test('every agent of the Agent Client Protocol works the same way', async (t) =>
   assert.ok(!got.said.includes('your_role'), 'it hears once who it is');
   assert.deepEqual([got.run, got.edit, got.mine, got.false, got.mail].map((o) => o.optionId), ['yes', 'no', 'yes', 'no', 'no'], 'never "always", and only the office\u2019s own tools go without asking');
   assert.deepEqual(asked.map((a) => [a.kind, a.detail]), [['run', 'rm -rf dist'], ['change', '-a\n+b'], ['run', 'krampus__remember'], ['service', '']]);
-  assert.deepEqual([steps, change.changed], [['Running rm -rf dist', 'Changing a.js'], [path.resolve('/p/a.js')]]);
+  assert.deepEqual([steps, change.changed], [['Running rm -rf dist', 'Changing a.js'], [path.resolve(folder, '/p/a.js')]]); // on Windows: on the drive of that folder
 
   const about = { tools };
   const { program } = await threads.ready('chat', link, { folder, system: 'You are Mei.', ...about, rules: { ask: ['Bash'], deny: [] }, keep: true });
