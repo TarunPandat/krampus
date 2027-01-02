@@ -1326,13 +1326,13 @@ function renderWho() {
   const here = called.has(a.id);
   const queued = office.tasks.filter((x) => x.to === a.id && x.status === 'waiting').length;
   const { folder } = threads.now(a.id);
-  const tool = (sign, words, onclick, on, say = full) => h('button', { class: `icon${on ? ' lit' : ''}`, title: words, 'aria-label': words, 'aria-pressed': on == null ? null : String(on), onclick }, sign(), say ? h('span', {}, words) : null);
+  const tool = (sign, words, onclick, on, say = full && !changes) => h('button', { class: `icon${on ? ' lit' : ''}`, title: words, 'aria-label': words, 'aria-pressed': on == null ? null : String(on), onclick }, sign(), say ? h('span', {}, words) : null);
   $('who').replaceChildren(...[
     h('div', { class: 'bar' },
       full ? null : h('button', { class: 'back', onclick: () => { world.goHome(); show(tab); } }, '‹ Back to everyone'),
       full ? null : tool(ICON.chats, 'Chats and projects', () => setFull(true)),
       tool(ICON.changes, 'Changes', () => setFull(true, !changes), !!changes),
-      tool(full ? ICON.small : ICON.whole, full ? 'Leave full screen' : 'Full screen', () => setFull(!full), null, true)),
+      tool(full ? ICON.small : ICON.whole, full ? 'Leave full screen' : 'Full screen', () => setFull(!full), null, !changes)),
     h('div', { class: 'name' }, h('h2', {}, a.name), h('p', {}, `${a.role}, ${a.dept}${a.lead ? ' lead' : ''}`), thinksWith(a)),
     folder ? h('p', { class: 'where', title: folder }, `In the project ${folderName(folder)}`) : null,
     h('div', { class: 'now' }, h('span', { class: 'pill', 'data-pill': a.id }), h('span', { 'data-live': a.id })),
